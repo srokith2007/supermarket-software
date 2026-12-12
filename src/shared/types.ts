@@ -1,0 +1,352 @@
+export type PaymentMode = 'CASH' | 'UPI' | 'SPLIT';
+export type UpiStatus = 'NONE' | 'PENDING' | 'PAID' | 'FAILED';
+export type SaleStatus = 'COMPLETED' | 'CANCELLED';
+export type StockReason = 'OPENING' | 'PURCHASE' | 'SALE' | 'RETURN' | 'DAMAGE' | 'EXPIRED' | 'ADJUSTMENT';
+
+export interface AppErrorPayload {
+  code: string;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export type ApiResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: AppErrorPayload };
+
+export interface StoreSettings {
+  storeName: string;
+  addressLine1: string;
+  addressLine2: string;
+  cityStatePin: string;
+  gstin: string;
+  stateCode: string; // '33' for Tamil Nadu
+  phone: string;
+  upiId: string;
+  upiPayeeName: string;
+  invoicePrefix: string;
+  purchasePrefix: string;
+  lowStockThreshold: number;
+  pinEnabled: boolean;
+}
+
+export interface ProductBatch {
+  id: number;
+  productId: number;
+  batchCode: string;
+  mrpPaise: number;
+  purchaseRatePaise: number;
+  sellingPricePaise: number;
+  stockQty: number;
+  expiryDate: string | null;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface Product {
+  id: number;
+  sku: string;
+  barcode: string | null;
+  shortCode: string | null;
+  name: string;
+  category: string;
+  unit: string;
+  gstRatePercent: number;
+  taxInclusive: boolean;
+  hsnCode: string;
+  reorderLevel: number;
+  isActive: boolean;
+  batches: ProductBatch[];
+  totalStock: number;
+  defaultPricePaise: number;
+  defaultMrpPaise: number;
+}
+
+export interface ProductInput {
+  id?: number;
+  sku: string;
+  barcode?: string | null;
+  shortCode?: string | null;
+  name: string;
+  category: string;
+  unit: string;
+  gstRatePercent: number;
+  taxInclusive: boolean;
+  hsnCode: string;
+  reorderLevel: number;
+  openingBatch?: {
+    batchCode: string;
+    mrpPaise: number;
+    purchaseRatePaise: number;
+    sellingPricePaise: number;
+    openingQty: number;
+    expiryDate?: string | null;
+  };
+}
+
+export interface Supplier {
+  id: number;
+  name: string;
+  phone: string | null;
+  gstin: string | null;
+  stateCode: string;
+  address: string | null;
+  isActive: boolean;
+}
+
+export interface SupplierInput {
+  id?: number;
+  name: string;
+  phone?: string | null;
+  gstin?: string | null;
+  stateCode: string;
+  address?: string | null;
+}
+
+export interface PurchaseLineInput {
+  productId: number;
+  batchId?: number | null;
+  batchCode: string;
+  mrpPaise: number;
+  purchaseRatePaise: number;
+  sellingPricePaise: number;
+  billedQty: number;
+  freeQty: number;
+  gstRatePercent: number;
+  taxInclusive: boolean;
+  expiryDate?: string | null;
+}
+
+export interface PurchaseLineRecord extends PurchaseLineInput {
+  id: number;
+  purchaseId: number;
+  productName: string;
+  unit: string;
+  lineSubtotalPaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  lineTotalPaise: number;
+}
+
+export interface PurchaseRecord {
+  id: number;
+  purchaseNumber: string;
+  supplierId: number;
+  supplierName: string;
+  supplierGstin: string | null;
+  supplierStateCode: string;
+  invoiceDate: string;
+  subtotalPaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  totalPaise: number;
+  notes: string | null;
+  createdAt: string;
+  lines?: PurchaseLineRecord[];
+}
+
+export interface CartLineInput {
+  productId: number;
+  batchId: number;
+  qty: number;
+  discountPaise?: number;
+}
+
+export interface ComputedSaleLine {
+  productId: number;
+  batchId: number;
+  productName: string;
+  batchCode: string;
+  hsnCode: string;
+  unit: string;
+  qty: number;
+  mrpPaise: number;
+  unitPricePaise: number;
+  grossAmountPaise: number;
+  discountPaise: number;
+  taxableAmountPaise: number;
+  gstRatePercent: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  lineTotalPaise: number;
+}
+
+export interface SalePreview {
+  lines: ComputedSaleLine[];
+  subtotalPaise: number;
+  itemDiscountPaise: number;
+  billDiscountPaise: number;
+  totalDiscountPaise: number;
+  taxablePaise: number;
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  roundOffPaise: number;
+  grandTotalPaise: number;
+}
+
+export interface CreateSaleInput {
+  customerName?: string | null;
+  customerPhone?: string | null;
+  customerStateCode?: string;
+  items: CartLineInput[];
+  billDiscountPaise?: number;
+  paymentMode: PaymentMode;
+  cashAmountPaise: number;
+  upiAmountPaise: number;
+  upiTxnRef?: string | null;
+  upiStatus?: UpiStatus;
+}
+
+export interface SaleRecord extends SalePreview {
+  id: number;
+  invoiceNumber: string;
+  customerName: string | null;
+  customerPhone: string | null;
+  paymentMode: PaymentMode;
+  cashAmountPaise: number;
+  upiAmountPaise: number;
+  upiTxnRef: string | null;
+  upiStatus: UpiStatus;
+  status: SaleStatus;
+  cancelledReason: string | null;
+  createdAt: string;
+}
+
+export interface SalesListFilter {
+  search?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  status?: SaleStatus | 'ALL';
+  limit?: number;
+}
+
+export interface StockAdjustmentInput {
+  productId: number;
+  batchId: number;
+  deltaQty: number;
+  reason: StockReason;
+  notes?: string | null;
+}
+
+export interface DashboardSummary {
+  todayDate: string;
+  todaySalesPaise: number;
+  todayBillsCount: number;
+  cancelledBillsCount: number;
+  cashCollectedPaise: number;
+  upiPaidPaise: number;
+  upiPendingPaise: number;
+  lowStockProducts: Array<{
+    productId: number;
+    sku: string;
+    name: string;
+    totalStock: number;
+    reorderLevel: number;
+    unit: string;
+  }>;
+  nearExpiryBatches: Array<{
+    batchId: number;
+    productId: number;
+    productName: string;
+    batchCode: string;
+    expiryDate: string;
+    stockQty: number;
+    daysLeft: number;
+  }>;
+  recentBills: SaleRecord[];
+}
+
+export interface BackupInfo {
+  fileName: string;
+  fullPath: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface PrintReceiptResult {
+  printed: boolean;
+  pdfPath?: string;
+  htmlPreview: string;
+}
+
+export interface SessionState {
+  pinRequired: boolean;
+  unlocked: boolean;
+}
+
+export interface AppApi {
+  session: {
+    status: () => Promise<ApiResult<SessionState>>;
+    unlock: (pin: string) => Promise<ApiResult<{ unlocked: boolean }>>;
+    lock: () => Promise<ApiResult<{ unlocked: boolean }>>;
+    setPin: (currentPin: string | null, newPin: string) => Promise<ApiResult<{ updated: boolean }>>;
+  };
+  settings: {
+    get: () => Promise<ApiResult<StoreSettings>>;
+    update: (patch: Partial<StoreSettings>) => Promise<ApiResult<StoreSettings>>;
+  };
+  products: {
+    list: (search?: string) => Promise<ApiResult<Product[]>>;
+    lookup: (code: string) => Promise<ApiResult<Product[]>>;
+    save: (input: ProductInput) => Promise<ApiResult<Product>>;
+    toggleActive: (id: number, isActive: boolean) => Promise<ApiResult<{ updated: boolean }>>;
+  };
+  batches: {
+    save: (input: {
+      id?: number;
+      productId: number;
+      batchCode: string;
+      mrpPaise: number;
+      purchaseRatePaise: number;
+      sellingPricePaise: number;
+      expiryDate?: string | null;
+      isActive?: boolean;
+    }) => Promise<ApiResult<ProductBatch>>;
+  };
+  stock: {
+    adjust: (input: StockAdjustmentInput) => Promise<ApiResult<{ batch: ProductBatch; totalStock: number }>>;
+  };
+  suppliers: {
+    list: (search?: string) => Promise<ApiResult<Supplier[]>>;
+    save: (input: SupplierInput) => Promise<ApiResult<Supplier>>;
+  };
+  purchases: {
+    list: (limit?: number) => Promise<ApiResult<PurchaseRecord[]>>;
+    getById: (id: number) => Promise<ApiResult<PurchaseRecord>>;
+    create: (input: {
+      supplierId: number;
+      invoiceDate: string;
+      notes?: string | null;
+      lines: PurchaseLineInput[];
+    }) => Promise<ApiResult<PurchaseRecord>>;
+  };
+  sales: {
+    preview: (input: {
+      items: CartLineInput[];
+      billDiscountPaise?: number;
+      customerStateCode?: string;
+    }) => Promise<ApiResult<SalePreview>>;
+    create: (input: CreateSaleInput) => Promise<ApiResult<SaleRecord>>;
+    list: (filter?: SalesListFilter) => Promise<ApiResult<SaleRecord[]>>;
+    getById: (id: number) => Promise<ApiResult<SaleRecord>>;
+    cancel: (id: number, reason: string) => Promise<ApiResult<SaleRecord>>;
+  };
+  payment: {
+    generateUpiQr: (amountPaise: number, note: string) => Promise<ApiResult<{ uri: string; dataUrl: string }>>;
+    verifyUpi: (saleId: number, status: 'PAID' | 'FAILED', txnRef?: string | null) => Promise<ApiResult<SaleRecord>>;
+  };
+  dashboard: {
+    summary: () => Promise<ApiResult<DashboardSummary>>;
+  };
+  backup: {
+    create: () => Promise<ApiResult<BackupInfo>>;
+    list: () => Promise<ApiResult<BackupInfo[]>>;
+    restore: (fileName: string) => Promise<ApiResult<{ restored: boolean; safetyBackup: string }>>;
+  };
+  print: {
+    receipt80mm: (saleId: number, savePdf?: boolean) => Promise<ApiResult<PrintReceiptResult>>;
+  };
+}

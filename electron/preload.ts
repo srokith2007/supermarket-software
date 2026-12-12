@@ -1,0 +1,61 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { IPC } from '../src/shared/channels';
+import type { AppApi } from '../src/shared/types';
+
+const api: AppApi = {
+  session: {
+    status: () => ipcRenderer.invoke(IPC.SESSION_STATUS),
+    unlock: (pin) => ipcRenderer.invoke(IPC.SESSION_UNLOCK, pin),
+    lock: () => ipcRenderer.invoke(IPC.SESSION_LOCK),
+    setPin: (currentPin, newPin) => ipcRenderer.invoke(IPC.SESSION_SET_PIN, currentPin, newPin),
+  },
+  settings: {
+    get: () => ipcRenderer.invoke(IPC.SETTINGS_GET),
+    update: (patch) => ipcRenderer.invoke(IPC.SETTINGS_UPDATE, patch),
+  },
+  products: {
+    list: (search) => ipcRenderer.invoke(IPC.PRODUCTS_LIST, search),
+    lookup: (code) => ipcRenderer.invoke(IPC.PRODUCTS_LOOKUP, code),
+    save: (input) => ipcRenderer.invoke(IPC.PRODUCTS_SAVE, input),
+    toggleActive: (id, isActive) => ipcRenderer.invoke(IPC.PRODUCTS_TOGGLE_ACTIVE, id, isActive),
+  },
+  batches: {
+    save: (input) => ipcRenderer.invoke(IPC.BATCHES_SAVE, input),
+  },
+  stock: {
+    adjust: (input) => ipcRenderer.invoke(IPC.STOCK_ADJUST, input),
+  },
+  suppliers: {
+    list: (search) => ipcRenderer.invoke(IPC.SUPPLIERS_LIST, search),
+    save: (input) => ipcRenderer.invoke(IPC.SUPPLIERS_SAVE, input),
+  },
+  purchases: {
+    list: (limit) => ipcRenderer.invoke(IPC.PURCHASES_LIST, limit),
+    getById: (id) => ipcRenderer.invoke(IPC.PURCHASES_GET, id),
+    create: (input) => ipcRenderer.invoke(IPC.PURCHASES_CREATE, input),
+  },
+  sales: {
+    preview: (input) => ipcRenderer.invoke(IPC.SALES_PREVIEW, input),
+    create: (input) => ipcRenderer.invoke(IPC.SALES_CREATE, input),
+    list: (filter) => ipcRenderer.invoke(IPC.SALES_LIST, filter),
+    getById: (id) => ipcRenderer.invoke(IPC.SALES_GET, id),
+    cancel: (id, reason) => ipcRenderer.invoke(IPC.SALES_CANCEL, id, reason),
+  },
+  payment: {
+    generateUpiQr: (amountPaise, note) => ipcRenderer.invoke(IPC.PAYMENT_UPI_QR, amountPaise, note),
+    verifyUpi: (saleId, status, txnRef) => ipcRenderer.invoke(IPC.PAYMENT_VERIFY_UPI, saleId, status, txnRef),
+  },
+  dashboard: {
+    summary: () => ipcRenderer.invoke(IPC.DASHBOARD_SUMMARY),
+  },
+  backup: {
+    create: () => ipcRenderer.invoke(IPC.BACKUP_CREATE),
+    list: () => ipcRenderer.invoke(IPC.BACKUP_LIST),
+    restore: (fileName) => ipcRenderer.invoke(IPC.BACKUP_RESTORE, fileName),
+  },
+  print: {
+    receipt80mm: (saleId, savePdf) => ipcRenderer.invoke(IPC.PRINT_RECEIPT_80MM, saleId, savePdf),
+  },
+};
+
+contextBridge.exposeInMainWorld('api', api);
