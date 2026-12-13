@@ -7,8 +7,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.electron.json",
-    "start": "npx electron .",
+    "start": "electron .",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
+    "postinstall": "npm run rebuild:native",
     "dist": "npm run build && npm run rebuild:native && electron-builder --win nsis"
   },
   "dependencies": {
