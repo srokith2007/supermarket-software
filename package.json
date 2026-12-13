@@ -5,13 +5,13 @@
   "description": "Offline-first desktop Supermarket POS & Inventory management app for Chennai retail stores (Electron + React + TypeScript + Tailwind + SQLite)",
   "main": "dist-electron/electron/main.js",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.electron.json",
-    "start": "electron .",
-    "rebuild:native": "electron-rebuild -f -w better-sqlite3",
-    "postinstall": "npm run rebuild:native",
-    "dist": "npm run build && npm run rebuild:native && electron-builder --win nsis"
-  },
+  "dev": "vite",
+  "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.electron.json",
+  "start": "electron .",
+  "rebuild:native": "electron-rebuild -f -w better-sqlite3",
+  "postinstall": "node scripts/ensure-electron.cjs && npm run rebuild:native",
+  "dist": "npm run build && npm run rebuild:native && electron-builder --win nsis"
+},
   "dependencies": {
     "better-sqlite3": "^12.10.0",
     "lucide-react": "^0.460.0",
