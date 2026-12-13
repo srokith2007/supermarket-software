@@ -1,3 +1,4 @@
+
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
@@ -7,40 +8,125 @@ import { writeAuditLog } from './audit';
 import { AppError } from './errors';
 import type { BackupInfo } from '../../src/shared/types';
 
-function formatStamp(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+const SNAPSHOT_NAME = 'supermarket-pos-backup-latest.sqlite';
+const SAFETY_NAME = 'pre-restore-safety-latest.sqlite';
+
+function tempName(name: string): string {
+  return path.join(getBackupDir(), `${name}.tmp`);
+}
+
+function replaceFile(tempPath: string, targetPath: string): void {
+  const previousPath = `${targetPath}.previous`;
+
+  if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
+
+  if (fs.existsSync(targetPath)) {
+    fs.renameSync(targetPath, previousPath);
+  }
+
+  try {
+    fs.renameSync(tempPath, targetPath);
+    if (fs.existsSync(previousPath)) fs.unlinkSync(previousPath);
+  } catch (error) {
+    if (fs.existsSync(previousPath) && !fs.existsSync(targetPath)) {
+      fs.renameSync(previousPath, targetPath);
+    }
+    throw error;
+  }
+}
+
+function removeOldSnapshots(): void {
+  const dir = getBackupDir();
+
+  for (const name of fs.readdirSync(dir)) {
+    if (
+      /^supermarket-pos-backup-\d{8}-\d{6}\.sqlite$/.test(name)
+    ) {
+      fs.unlinkSync(path.join(dir, name));
+    }
+  }
+}
+
+function removeOldSafetyBackups(): void {
+  const dir = getBackupDir();
+
+  for (const name of fs.readdirSync(dir)) {
+    if (
+      /^pre-restore-safety-\d{8}-\d{6}\.sqlite$/.test(name)
+    ) {
+      fs.unlinkSync(path.join(dir, name));
+    }
+  }
+}
+
+function validateDatabase(filePath: string): void {
+  if (!fs.existsSync(filePath)) {
+    throw new AppError('NOT_FOUND', 'The selected backup file was not found.');
+  }
+
+  const probe = new Database(filePath, { readonly: true });
+
+  try {
+    const result = probe.pragma('integrity_check') as Array<{
+      integrity_check: string;
+    }>;
+
+    if (!result[0] || result[0].integrity_check !== 'ok') {
+      throw new AppError(
+        'CORRUPT_BACKUP',
+        'This backup is damaged or is not a valid SQLite database.'
+      );
+    }
+  } finally {
+    probe.close();
+  }
 }
 
 export async function createBackupSnapshot(): Promise<BackupInfo> {
   const db = getDb();
   db.pragma('wal_checkpoint(TRUNCATE)');
 
-  const backupDir = getBackupDir();
-  const fileName = `supermarket-pos-backup-${formatStamp()}.sqlite`;
-  const fullPath = path.join(backupDir, fileName);
+  const dir = getBackupDir();
+  const fullPath = path.join(dir, SNAPSHOT_NAME);
+  const tempPath = tempName(SNAPSHOT_NAME);
 
-  await db.backup(fullPath);
-  const stat = fs.statSync(fullPath);
+  if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
 
-  writeAuditLog('BACKUP_CREATED', 'BACKUP', fileName, { sizeBytes: stat.size });
-  return {
-    fileName,
-    fullPath,
-    sizeBytes: stat.size,
-    createdAt: stat.mtime.toISOString(),
-  };
+  try {
+    await db.backup(tempPath);
+    validateDatabase(tempPath);
+    replaceFile(tempPath, fullPath);
+
+    // Remove old timestamped snapshots only after the new one is safe.
+    removeOldSnapshots();
+
+    const stat = fs.statSync(fullPath);
+
+    writeAuditLog('BACKUP_CREATED', 'BACKUP', SNAPSHOT_NAME, {
+      sizeBytes: stat.size,
+    });
+
+    return {
+      fileName: SNAPSHOT_NAME,
+      fullPath,
+      sizeBytes: stat.size,
+      createdAt: stat.mtime.toISOString(),
+    };
+  } catch (error) {
+    if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    throw error;
+  }
 }
 
 export function listBackupSnapshots(): BackupInfo[] {
-  const backupDir = getBackupDir();
-  const entries = fs
-    .readdirSync(backupDir)
-    .filter((f) => f.endsWith('.sqlite'))
+  const dir = getBackupDir();
+
+  return fs.readdirSync(dir)
+    .filter((name) => name.endsWith('.sqlite'))
     .map((fileName) => {
-      const fullPath = path.join(backupDir, fileName);
+      const fullPath = path.join(dir, fileName);
       const stat = fs.statSync(fullPath);
+
       return {
         fileName,
         fullPath,
@@ -49,52 +135,123 @@ export function listBackupSnapshots(): BackupInfo[] {
       };
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
 
-  return entries;
+async function createSafetyBackup(): Promise<string> {
+  const dir = getBackupDir();
+  const fullPath = path.join(dir, SAFETY_NAME);
+  const tempPath = tempName(SAFETY_NAME);
+
+  const db = getDb();
+  db.pragma('wal_checkpoint(TRUNCATE)');
+
+  if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+
+  try {
+    await db.backup(tempPath);
+    validateDatabase(tempPath);
+    replaceFile(tempPath, fullPath);
+
+    // Remove old timestamped safety copies after the new one succeeds.
+    removeOldSafetyBackups();
+
+    const stat = fs.statSync(fullPath);
+
+    writeAuditLog('BACKUP_CREATED', 'BACKUP', SAFETY_NAME, {
+      sizeBytes: stat.size,
+      purpose: 'PRE_RESTORE_SAFETY',
+    });
+
+    return SAFETY_NAME;
+  } catch (error) {
+    if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+    throw error;
+  }
 }
 
 export async function restoreBackupSnapshot(
   fileName: string
 ): Promise<{ restored: boolean; safetyBackup: string }> {
   const safeName = path.basename(fileName);
-  const backupDir = getBackupDir();
-  const sourcePath = path.join(backupDir, safeName);
+  const sourcePath = path.join(getBackupDir(), safeName);
 
   if (!fs.existsSync(sourcePath)) {
     throw new AppError('NOT_FOUND', `Backup file "${safeName}" not found.`);
   }
 
-  // Validate snapshot integrity before replacing live DB
-  const probe = new Database(sourcePath, { readonly: true });
-  try {
-    const check = probe.pragma('integrity_check') as Array<{ integrity_check: string }>;
-    if (!check[0] || check[0].integrity_check !== 'ok') {
-      throw new AppError('CORRUPT_BACKUP', 'Selected backup failed SQLite integrity_check.');
-    }
-  } finally {
-    probe.close();
-  }
+  return restoreBackupFile(sourcePath);
+}
 
-  // Take pre-restore safety backup
-  const safetyName = `pre-restore-safety-${formatStamp()}.sqlite`;
-  const safetyPath = path.join(backupDir, safetyName);
-  const currentDb = getDb();
-  currentDb.pragma('wal_checkpoint(TRUNCATE)');
-  await currentDb.backup(safetyPath);
-
-  closeDb();
-
+export async function restoreBackupFile(
+  selectedPath: string
+): Promise<{ restored: boolean; safetyBackup: string }> {
+  const sourcePath = path.resolve(selectedPath);
   const livePath = getDbPath();
-  for (const suffix of ['-wal', '-shm']) {
-    if (fs.existsSync(`${livePath}${suffix}`)) {
-      fs.unlinkSync(`${livePath}${suffix}`);
-    }
+
+  if (sourcePath === path.resolve(livePath)) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'You cannot restore the currently open database file.'
+    );
   }
-  fs.copyFileSync(sourcePath, livePath);
 
-  const reopened = getDb();
-  runMigrations(reopened);
-  writeAuditLog('BACKUP_RESTORED', 'BACKUP', safeName, { safetyBackup: safetyName });
+  validateDatabase(sourcePath);
 
-  return { restored: true, safetyBackup: safetyName };
+  const dir = getBackupDir();
+  const stagedPath = path.join(dir, 'restore-import-staged.sqlite');
+
+  if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
+  fs.copyFileSync(sourcePath, stagedPath);
+
+  let safetyName: string;
+  let restoreStarted = false;
+
+  try {
+    // Create the safety copy before touching the current database.
+    safetyName = await createSafetyBackup();
+restoreStarted = true;
+
+closeDb();
+
+    for (const suffix of ['-wal', '-shm']) {
+      const sidecar = `${livePath}${suffix}`;
+      if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+    }
+
+    fs.copyFileSync(stagedPath, livePath);
+
+    const reopened = getDb();
+    runMigrations(reopened);
+
+    writeAuditLog('BACKUP_RESTORED', 'BACKUP', path.basename(sourcePath), {
+      safetyBackup: safetyName,
+    });
+
+    return { restored: true, safetyBackup: safetyName };
+   } catch (error) {
+    // Roll back only if the actual restore operation had started.
+    if (restoreStarted) {
+      try {
+        closeDb();
+
+        for (const suffix of ['-wal', '-shm']) {
+          const sidecar = `${livePath}${suffix}`;
+          if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+        }
+
+        const safetyPath = path.join(dir, SAFETY_NAME);
+
+        if (fs.existsSync(safetyPath)) {
+          fs.copyFileSync(safetyPath, livePath);
+          runMigrations(getDb());
+        }
+      } catch {
+        // Preserve the original restore error.
+      }
+    }
+
+    throw error;
+  } finally {
+    if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath);
+  }
 }

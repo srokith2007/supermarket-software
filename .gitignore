@@ -12,3 +12,6 @@ dist-electron/
 
 .DS_Store
 Thumbs.db
+
+data/
+release/

@@ -227,8 +227,11 @@ export function createSale(input: CreateSaleInput): SaleRecord {
     throw new AppError('VALIDATION_ERROR', 'Cannot create bill with an empty cart.');
   }
 
-  const cashPaise = requireNonNegativePaise(input.cashAmountPaise, 'Cash amount');
-  const upiPaise = requireNonNegativePaise(input.upiAmountPaise, 'UPI amount');
+  let cashPaise = requireNonNegativePaise(input.cashAmountPaise, 'Cash amount');
+  const upiPaise = requireNonNegativePaise(
+  input.digitalAmountPaise ?? input.upiAmountPaise ?? 0,
+  'Digital payment amount'
+);
 
   const db = getDb();
   const settings = getStoreSettings();
@@ -243,29 +246,42 @@ export function createSale(input: CreateSaleInput): SaleRecord {
       customerStateCode: input.customerStateCode,
     });
 
-    if (input.paymentMode === 'CASH') {
-      if (cashPaise < preview.grandTotalPaise) {
-        throw new AppError(
-          'PAYMENT_MISMATCH',
-          `Cash received (${cashPaise} paise) is less than bill total (${preview.grandTotalPaise} paise).`
-        );
-      }
-    } else if (input.paymentMode === 'UPI') {
-      if (upiPaise !== preview.grandTotalPaise) {
-        throw new AppError('PAYMENT_MISMATCH', 'UPI payment amount must equal the bill grand total.');
-      }
-    } else if (input.paymentMode === 'SPLIT') {
-      if (cashPaise + upiPaise !== preview.grandTotalPaise) {
-        throw new AppError(
-          'PAYMENT_MISMATCH',
-          'Split payment (Cash + UPI) must equal the bill grand total.'
-        );
-      }
-    }
+    
+if (input.paymentMode === 'CASH') {
+  // Exact cash payment can be recorded without entering the tender manually.
+  if (cashPaise === 0) {
+    cashPaise = preview.grandTotalPaise;
+  } else if (cashPaise < preview.grandTotalPaise) {
+    throw new AppError(
+      'PAYMENT_MISMATCH',
+      'Cash received cannot be less than the bill total.'
+    );
+  }
+} else if (input.paymentMode === 'DIGITAL') {
+  if (!input.digitalConfirmed) {
+    throw new AppError(
+      'PAYMENT_MISMATCH',
+      'Confirm that the UPI or card payment was received before completing the bill.'
+    );
+  }
+
+  if (input.digitalAmountPaise !== preview.grandTotalPaise) {
+    throw new AppError(
+      'PAYMENT_MISMATCH',
+      'Digital payment amount must equal the bill total.'
+    );
+  }
+} else {
+  throw new AppError(
+    'PAYMENT_MISMATCH',
+    'Only Cash and Digital payment methods are accepted for new sales.'
+  );
+}
+
 
     const invoiceNumber = consumeNextDocumentNumber(db, 'SALE', settings.invoicePrefix);
     const upiStatus: UpiStatus =
-      upiPaise > 0 ? input.upiStatus || 'PENDING' : 'NONE';
+  input.paymentMode === 'DIGITAL' ? 'PAID' : 'NONE';
 
     const saleRes = db.prepare(`
       INSERT INTO sales (

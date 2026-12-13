@@ -1,3 +1,4 @@
+
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
@@ -7,14 +8,12 @@ import {
   Minus,
   Banknote,
   Smartphone,
-  Split,
   Receipt,
   Layers,
   CheckCircle2,
 } from 'lucide-react';
 import { api, unwrap } from '../api';
 import { MultiMrpModal } from '../components/MultiMrpModal';
-import { UpiPanel } from '../components/UpiPanel';
 import { Receipt80mm } from '../components/Receipt80mm';
 import { PrintActions } from '../components/PrintActions';
 import { Modal } from '../components/Modal';
@@ -57,9 +56,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('CASH');
   const [cashRupees, setCashRupees] = useState<string>('0');
-  const [upiRupees, setUpiRupees] = useState<string>('0');
-  const [upiTxnRef, setUpiTxnRef] = useState<string>('');
-  const [upiStatus, setUpiStatus] = useState<'PENDING' | 'PAID' | 'FAILED'>('PENDING');
+  const [digitalConfirmed, setDigitalConfirmed] = useState(false);
 
   const [mrpModalProduct, setMrpModalProduct] = useState<Product | null>(null);
   const [completedSale, setCompletedSale] = useState<SaleRecord | null>(null);
@@ -68,6 +65,16 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   const [submitting, setSubmitting] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const scanInProgressRef = useRef(false);
+
+  const cartLengthRef = useRef(cart.length);
+  const handleCheckoutRef = useRef<() => void>(() => {});
+
+  const previewRequestRef = useRef(0);
+  const previousPreviewInputRef = useRef<string | null>(null);
+  const previousGrandTotalRef = useRef<number | null>(null);
+
+  cartLengthRef.current = cart.length;
 
   const loadProducts = async (q?: string) => {
     try {
@@ -78,58 +85,113 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
     }
   };
 
+  // Load products when Billing opens.
+  // Do not steal focus when the application window regains focus.
   useEffect(() => {
-    loadProducts();
+    void loadProducts();
   }, []);
 
+  
+  // Register keyboard shortcuts only once.
+  // Refs provide the latest cart and checkout function.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+
+      const isEditable = Boolean(
+        target?.closest(
+          'input, textarea, select, [contenteditable="true"], [role="textbox"]'
+        )
+      );
+
+      const modalOpen = Boolean(
+        document.querySelector('[role="dialog"]')
+      );
+
+      if (modalOpen || isEditable) return;
+
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+
       if (e.key === 'F2') {
         e.preventDefault();
         searchInputRef.current?.focus();
-      } else if (e.key === 'F9' && cart.length > 0) {
+      } else if (
+        e.key === 'F9' &&
+        !e.repeat &&
+        cartLengthRef.current > 0
+      ) {
         e.preventDefault();
-        handleCheckout();
+        handleCheckoutRef.current();
       }
     };
+
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
 
   const categories = useMemo(() => {
     const set = new Set<string>(['ALL']);
-    for (const p of products) set.add(p.category);
+
+    for (const p of products) {
+      set.add(p.category);
+    }
+
     return Array.from(set);
   }, [products]);
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+
     return products.filter((p) => {
-      const catMatch = selectedCategory === 'ALL' || p.category === selectedCategory;
+      const catMatch =
+        selectedCategory === 'ALL' || p.category === selectedCategory;
+
       if (!catMatch) return false;
       if (!q) return true;
+
       return (
         p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        (p.shortCode && p.shortCode.toLowerCase().includes(q))
+        (p.sku ?? '').toLowerCase().includes(q) ||
+        (p.barcode ?? '').toLowerCase().includes(q) ||
+        (p.shortCode ?? '').toLowerCase().includes(q)
       );
     });
   }, [products, searchQuery, selectedCategory]);
 
   const addBatchToCart = (product: Product, batch: ProductBatch) => {
     setErrorBanner(null);
-    if (batch.stockQty <= 0) {
-      setErrorBanner(`Batch ${batch.batchCode} of ${product.name} is out of stock.`);
+
+    if (!batch.isActive || batch.stockQty <= 0) {
+      setErrorBanner(
+        `Batch ${batch.batchCode} of ${product.name} is out of stock.`
+      );
       return;
     }
+
     const key = `${product.id}-${batch.id}`;
+
     setCart((prev) => {
       const existing = prev.find((c) => c.key === key);
+
       if (existing) {
-        const nextQty = Math.min(batch.stockQty, existing.qty + 1);
-        return prev.map((c) => (c.key === key ? { ...c, qty: nextQty } : c));
+        if (existing.qty >= batch.stockQty) {
+          setErrorBanner(
+            `Maximum available stock reached for ${product.name}.`
+          );
+          return prev;
+        }
+
+        return prev.map((c) =>
+          c.key === key
+            ? { ...c, qty: Math.min(batch.stockQty, c.qty + 1) }
+            : c
+        );
       }
+
       return [
         ...prev,
         {
@@ -137,7 +199,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           productId: product.id,
           batchId: batch.id,
           productName: product.name,
-          sku: product.sku,
+          sku: product.sku ?? '',
           unit: product.unit,
           batchCode: batch.batchCode,
           mrpPaise: batch.mrpPaise,
@@ -152,46 +214,117 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   };
 
   const handleProductClick = (product: Product) => {
-    const activeBatches = product.batches.filter((b) => b.isActive && b.stockQty > 0);
+    setErrorBanner(null);
+
+    const activeBatches = product.batches.filter(
+      (b) => b.isActive && b.stockQty > 0
+    );
+
     if (activeBatches.length > 1) {
       setMrpModalProduct(product);
       return;
     }
-    const chosen = activeBatches[0] || product.batches[0];
+
+    const chosen = activeBatches[0];
+
     if (!chosen) {
-      setErrorBanner(`No batch configured for ${product.name}.`);
+      setErrorBanner(`No active stock available for ${product.name}.`);
       return;
     }
+
     addBatchToCart(product, chosen);
   };
 
-  const handleScanEnter = async (e: React.KeyboardEvent<HTMLInputElement>) => {
+  // Barcode scanner: scanner types the barcode and sends Enter.
+  const handleScanEnter = async (
+    e: React.KeyboardEvent<HTMLInputElement>
+  ) => {
     if (e.key !== 'Enter') return;
+
     e.preventDefault();
-    const code = searchQuery.trim();
+
+    if (scanInProgressRef.current) return;
+
+    const code = e.currentTarget.value.trim();
+
     if (!code) return;
+
+    scanInProgressRef.current = true;
+    setErrorBanner(null);
+
     try {
       const matches = unwrap(await api.products.lookup(code));
+
+      if (matches.length === 0) {
+        setErrorBanner(`Product Not Found: ${code}`);
+        return;
+      }
+
       if (matches.length === 1) {
         handleProductClick(matches[0]);
-        setSearchQuery('');
-      } else if (matches.length > 1) {
-        setMrpModalProduct(matches[0]);
+        return;
+      }
+
+      const exactMatches = matches.filter(
+        (p) =>
+          (p.barcode ?? '').trim().toLowerCase() === code.toLowerCase() ||
+          (p.shortCode ?? '').trim().toLowerCase() === code.toLowerCase() ||
+          (p.sku ?? '').trim().toLowerCase() === code.toLowerCase()
+      );
+
+      if (exactMatches.length === 1) {
+        handleProductClick(exactMatches[0]);
+      } else {
+        setErrorBanner(
+          `Multiple products matched "${code}". Please select the correct product from the product list.`
+        );
       }
     } catch (err) {
       setErrorBanner((err as Error).message);
+    } finally {
+      setSearchQuery('');
+      scanInProgressRef.current = false;
+
+      // Return to barcode scanning only if no modal is open.
+      requestAnimationFrame(() => {
+        if (!document.querySelector('[role="dialog"]')) {
+          searchInputRef.current?.focus();
+        }
+      });
     }
   };
 
+  // Calculate the bill preview.
+  // Ignore outdated responses and preserve manually entered cash.
   useEffect(() => {
     let active = true;
+    const requestId = ++previewRequestRef.current;
+
     const runPreview = async () => {
       if (cart.length === 0) {
         setPreview(null);
+        previousPreviewInputRef.current = null;
+        previousGrandTotalRef.current = null;
         return;
       }
+
       try {
-        const billDiscPaise = Math.max(0, rupeesToPaise(Number(billDiscountRupees) || 0));
+        const billDiscPaise = Math.max(
+          0,
+          rupeesToPaise(Number(billDiscountRupees) || 0)
+        );
+
+        const inputKey = JSON.stringify({
+          items: cart.map((c) => ({
+            productId: c.productId,
+            batchId: c.batchId,
+            qty: c.qty,
+            discountPaise: c.discountPaise || 0,
+          })),
+          billDiscountPaise: billDiscPaise,
+          customerStateCode: settings.stateCode,
+        });
+
         const res = unwrap(
           await api.sales.preview({
             items: cart.map((c) => ({
@@ -204,21 +337,50 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
             customerStateCode: settings.stateCode,
           })
         );
-        if (active) {
-          setPreview(res);
-          if (paymentMode === 'CASH') {
-            setCashRupees((res.grandTotalPaise / 100).toFixed(2));
-            setUpiRupees('0.00');
-          } else if (paymentMode === 'UPI') {
-            setUpiRupees((res.grandTotalPaise / 100).toFixed(2));
-            setCashRupees('0.00');
-          }
+
+        if (!active || requestId !== previewRequestRef.current) return;
+
+        const previousInput = previousPreviewInputRef.current;
+        const previousTotal = previousGrandTotalRef.current;
+
+        const billChanged =
+          previousInput !== null && previousInput !== inputKey;
+
+        setPreview(res);
+
+        if (paymentMode === 'CASH') {
+          setCashRupees((current) => {
+            const currentValue = Number(current);
+            const isEmptyOrZero =
+              !current.trim() || !Number.isFinite(currentValue) || currentValue === 0;
+
+            const stillHasPreviousDefault =
+              previousTotal !== null &&
+              rupeesToPaise(currentValue) === previousTotal;
+
+            if (isEmptyOrZero || stillHasPreviousDefault) {
+              return (res.grandTotalPaise / 100).toFixed(2);
+            }
+
+            return current;
+          });
         }
+
+        if (billChanged) {
+          setDigitalConfirmed(false);
+        }
+
+        previousPreviewInputRef.current = inputKey;
+        previousGrandTotalRef.current = res.grandTotalPaise;
       } catch (err) {
-        if (active) setErrorBanner((err as Error).message);
+        if (active && requestId === previewRequestRef.current) {
+          setErrorBanner((err as Error).message);
+        }
       }
     };
-    runPreview();
+
+    void runPreview();
+
     return () => {
       active = false;
     };
@@ -229,8 +391,11 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       prev
         .map((c) => {
           if (c.key !== key) return c;
+
           const next = Math.round((c.qty + delta) * 1000) / 1000;
+
           if (next <= 0) return null;
+
           return { ...c, qty: Math.min(c.stockQty, next) };
         })
         .filter(Boolean) as CartEntry[]
@@ -242,28 +407,39 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   };
 
   const handleCheckout = async () => {
-    if (!preview || cart.length === 0) return;
+    if (!preview || cart.length === 0 || submitting) return;
+
+    if (paymentMode === 'DIGITAL' && !digitalConfirmed) {
+      setErrorBanner(
+        'Please confirm that the UPI or card payment has been received.'
+      );
+      return;
+    }
+
     setSubmitting(true);
     setErrorBanner(null);
     setStatusBanner(null);
 
     try {
-      const billDiscPaise = Math.max(0, rupeesToPaise(Number(billDiscountRupees) || 0));
-      let cashPaise = Math.max(0, rupeesToPaise(Number(cashRupees) || 0));
-      let upiPaise = Math.max(0, rupeesToPaise(Number(upiRupees) || 0));
+      const billDiscPaise = Math.max(
+        0,
+        rupeesToPaise(Number(billDiscountRupees) || 0)
+      );
 
-      if (paymentMode === 'CASH' && cashPaise < preview.grandTotalPaise) {
-        cashPaise = preview.grandTotalPaise;
-      }
-      if (paymentMode === 'UPI') {
-        upiPaise = preview.grandTotalPaise;
-        cashPaise = 0;
+      const totalPaise = preview.grandTotalPaise;
+      let cashPaise = 0;
+
+      if (paymentMode === 'CASH') {
+        cashPaise = Math.max(
+          totalPaise,
+          rupeesToPaise(Number(cashRupees) || 0)
+        );
       }
 
       const sale = unwrap(
         await api.sales.create({
-          customerName: customerName.trim() || null,
-          customerPhone: customerPhone.trim() || null,
+          customerName: customerName.trim() || undefined,
+          customerPhone: customerPhone.trim() || undefined,
           customerStateCode: settings.stateCode,
           items: cart.map((c) => ({
             productId: c.productId,
@@ -274,9 +450,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           billDiscountPaise: billDiscPaise,
           paymentMode,
           cashAmountPaise: cashPaise,
-          upiAmountPaise: upiPaise,
-          upiTxnRef: upiTxnRef.trim() || null,
-          upiStatus: upiPaise > 0 ? upiStatus : 'NONE',
+          digitalAmountPaise:
+            paymentMode === 'DIGITAL' ? totalPaise : 0,
+          digitalConfirmed:
+            paymentMode === 'DIGITAL' ? digitalConfirmed : false,
         })
       );
 
@@ -285,8 +462,9 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       setBillDiscountRupees('0');
       setCustomerName('');
       setCustomerPhone('');
-      setUpiTxnRef('');
-      setUpiStatus('PENDING');
+      setCashRupees('0');
+      setDigitalConfirmed(false);
+
       await loadProducts(searchQuery || undefined);
     } catch (err) {
       setErrorBanner((err as Error).message);
@@ -295,34 +473,50 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
     }
   };
 
+  // Keep the latest checkout function available to the global shortcut.
+  handleCheckoutRef.current = handleCheckout;
+
   const grandTotalPaise = preview?.grandTotalPaise ?? 0;
-  const cashPaiseNum = Math.max(0, rupeesToPaise(Number(cashRupees) || 0));
-  const upiPaiseNum = Math.max(0, rupeesToPaise(Number(upiRupees) || 0));
+
+  const cashPaiseNum = Math.max(
+    0,
+    rupeesToPaise(Number(cashRupees) || 0)
+  );
+
   const changeDuePaise =
-    paymentMode === 'CASH' ? Math.max(0, cashPaiseNum - grandTotalPaise) : 0;
+    paymentMode === 'CASH'
+      ? Math.max(0, cashPaiseNum - grandTotalPaise)
+      : 0;
 
   return (
     <div className="h-full grid grid-cols-12 gap-4 p-4 bg-slate-50">
-      {/* Left 7 cols: Product Catalog & Scanner */}
+      {/* Left: Product Catalog and Barcode Scanner */}
       <div className="col-span-7 flex flex-col bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-3.5 border-b border-slate-100 space-y-2.5">
           <div className="flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+
               <input
                 ref={searchInputRef}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={handleScanEnter}
-                placeholder="Scan barcode, enter short code, or search item name... (F2)"
+                autoComplete="off"
+                autoFocus
+                placeholder="Scan barcode, enter short code, or search item name..."
                 className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-emerald-600"
               />
             </div>
+
             {searchQuery && (
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  searchInputRef.current?.focus();
+                }}
                 className="px-3 py-2 text-xs font-medium rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
               >
                 Clear
@@ -335,7 +529,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
               <button
                 key={cat}
                 type="button"
-                onClick={() => setSelectedCategory(cat)}
+                onClick={() => {
+                  setSelectedCategory(cat);
+                  searchInputRef.current?.focus();
+                }}
                 className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
                   selectedCategory === cat
                     ? 'bg-emerald-600 text-white'
@@ -351,7 +548,13 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
         {errorBanner && (
           <div className="mx-3.5 mt-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between">
             <span>{errorBanner}</span>
-            <button onClick={() => setErrorBanner(null)} className="font-semibold ml-2">
+            <button
+              onClick={() => {
+                setErrorBanner(null);
+                searchInputRef.current?.focus();
+              }}
+              className="font-semibold ml-2"
+            >
               Dismiss
             </button>
           </div>
@@ -359,8 +562,12 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
         <div className="flex-1 overflow-y-auto p-3.5 grid grid-cols-2 xl:grid-cols-3 gap-2.5 content-start">
           {filteredProducts.map((p) => {
-            const multiBatchCount = p.batches.filter((b) => b.isActive && b.stockQty > 0).length;
+            const multiBatchCount = p.batches.filter(
+              (b) => b.isActive && b.stockQty > 0
+            ).length;
+
             const outOfStock = p.totalStock <= 0;
+
             return (
               <button
                 key={p.id}
@@ -372,31 +579,35 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                 <div>
                   <div className="flex items-start justify-between gap-1.5">
                     <span className="text-[10px] font-mono text-slate-400">
-                      {p.shortCode ? `#${p.shortCode}` : p.sku}
+                      {p.shortCode ? `#${p.shortCode}` : p.sku ?? ''}
                     </span>
+
                     {multiBatchCount > 1 && (
                       <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
                         <Layers className="w-2.5 h-2.5" /> {multiBatchCount} MRPs
                       </span>
                     )}
                   </div>
-                  <div className="text-xs font-semibold text-slate-900 line-clamp-2 mt-0.5">
+
+                  <div className="text-xs font-bold text-slate-900 line-clamp-2 mt-0.5">
                     {p.name}
                   </div>
-                </div>
 
-                <div className="flex items-end justify-between pt-1 border-t border-slate-50 tabular-nums">
-                  <div>
-                    <div className="text-sm font-bold text-emerald-700">
+                  <div className="flex items-baseline gap-2 mt-1">
+                    <span className="text-sm font-bold text-emerald-700">
                       {formatInrFromPaise(p.defaultPricePaise)}
-                    </div>
-                    <div className="text-[10px] text-slate-400">
+                    </span>
+
+                    <span className="text-[10px] font-normal text-slate-400">
                       MRP {formatInrFromPaise(p.defaultMrpPaise)}
-                    </div>
+                    </span>
                   </div>
+
                   <div
-                    className={`text-[11px] font-semibold ${
-                      p.totalStock <= p.reorderLevel ? 'text-amber-700' : 'text-slate-600'
+                    className={`text-[10px] font-normal mt-0.5 ${
+                      p.totalStock <= p.reorderLevel
+                        ? 'text-amber-700'
+                        : 'text-slate-500'
                     }`}
                   >
                     {p.totalStock} {p.unit}
@@ -408,16 +619,18 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
         </div>
       </div>
 
-      {/* Right 5 cols: Active Bill Cart & Payment */}
+      {/* Right: Active Bill Cart and Payment */}
       <div className="col-span-5 flex flex-col bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
           <div className="flex items-center gap-2">
             <ShoppingCart className="w-4 h-4 text-emerald-700" />
             <h2 className="text-sm font-bold text-slate-900">Counter Bill</h2>
+
             <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
               {cart.length}
             </span>
           </div>
+
           {cart.length > 0 && (
             <button
               type="button"
@@ -433,16 +646,22 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-400 py-12">
               <Receipt className="w-9 h-9 mb-2 opacity-40" />
-              <p className="text-xs font-medium">Tap an item or scan barcode to start billing</p>
+              <p className="text-xs font-medium">
+                Tap an item or scan barcode to start billing
+              </p>
             </div>
           ) : (
             cart.map((item) => (
-              <div key={item.key} className="py-2.5 flex items-center justify-between gap-2">
+              <div
+                key={item.key}
+                className="py-2.5 flex items-center justify-between gap-2"
+              >
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-semibold text-slate-900 truncate">
                     {item.productName}
                   </div>
-                  <div className="text-[11px] text-slate-500 tabular-nums">
+
+                  <div className="text-[11px] text-slate-500">
                     Batch <span className="font-mono">{item.batchCode}</span> •{' '}
                     {formatInrFromPaise(item.sellingPricePaise)}/{item.unit}
                   </div>
@@ -456,7 +675,11 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                   >
                     <Minus className="w-3 h-3" />
                   </button>
-                  <span className="w-9 text-center text-xs font-bold">{item.qty}</span>
+
+                  <span className="w-9 text-center text-xs font-bold">
+                    {item.qty}
+                  </span>
+
                   <button
                     type="button"
                     onClick={() => updateCartQty(item.key, 1)}
@@ -467,7 +690,9 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                 </div>
 
                 <div className="w-20 text-right text-xs font-bold text-slate-900 tabular-nums">
-                  {formatInrFromPaise(item.qty * item.sellingPricePaise)}
+                  {formatInrFromPaise(
+                    item.qty * item.sellingPricePaise
+                  )}
                 </div>
 
                 <button
@@ -483,7 +708,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           )}
         </div>
 
-        {/* Totals & Settlement */}
+        {/* Totals and Settlement */}
         <div className="p-3.5 border-t border-slate-200 bg-slate-50/50 space-y-3">
           <div className="grid grid-cols-3 gap-2 text-xs">
             <input
@@ -493,6 +718,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
               placeholder="Customer (optional)"
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
             />
+
             <input
               type="text"
               value={customerPhone}
@@ -500,8 +726,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
               placeholder="Mobile (optional)"
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white focus:outline-none focus:ring-1 focus:ring-emerald-600"
             />
+
             <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2">
               <span className="text-[11px] text-slate-500 mr-1">Disc ₹</span>
+
               <input
                 type="number"
                 min="0"
@@ -514,102 +742,111 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           </div>
 
           {/* Payment Mode Selector */}
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-2">
             {(
               [
                 { mode: 'CASH', label: 'Cash', icon: Banknote },
-                { mode: 'UPI', label: 'UPI QR', icon: Smartphone },
-                { mode: 'SPLIT', label: 'Cash + UPI', icon: Split },
+                {
+                  mode: 'DIGITAL',
+                  label: 'UPI / Credit / Debit Card',
+                  icon: Smartphone,
+                },
               ] as const
             ).map(({ mode, label, icon: Icon }) => (
               <button
                 key={mode}
                 type="button"
-                onClick={() => setPaymentMode(mode)}
-                className={`py-2 px-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
+                onClick={() => {
+                  setPaymentMode(mode);
+                  setDigitalConfirmed(false);
+                  setErrorBanner(null);
+                }}
+                className={`py-2.5 px-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
                   paymentMode === mode
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" /> {label}
+                <Icon className="w-4 h-4" /> {label}
               </button>
             ))}
           </div>
 
           {paymentMode === 'CASH' && (
             <div className="flex items-center justify-between gap-3 bg-white p-2.5 rounded-lg border border-slate-200 text-xs tabular-nums">
-              <label className="font-medium text-slate-700">Cash Tendered (₹)</label>
+              <label className="font-medium text-slate-700">
+                Cash Received (₹)
+              </label>
+
               <input
                 type="number"
                 min="0"
-                step="1"
+                step="0.01"
                 value={cashRupees}
                 onChange={(e) => setCashRupees(e.target.value)}
                 className="w-28 px-2 py-1 rounded border border-slate-300 text-right font-mono font-semibold"
               />
+
               <div className="text-right">
                 <div className="text-[10px] text-slate-500">Change Due</div>
-                <div className="font-bold text-emerald-700">{formatInrFromPaise(changeDuePaise)}</div>
+                <div className="font-bold text-emerald-700">
+                  {formatInrFromPaise(changeDuePaise)}
+                </div>
               </div>
             </div>
           )}
 
-          {paymentMode === 'SPLIT' && (
-            <div className="grid grid-cols-2 gap-2 bg-white p-2.5 rounded-lg border border-slate-200 text-xs tabular-nums">
-              <div>
-                <label className="block text-[10px] text-slate-500 mb-0.5">Cash Portion (₹)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={cashRupees}
-                  onChange={(e) => setCashRupees(e.target.value)}
-                  className="w-full px-2 py-1 rounded border border-slate-300 text-right font-mono"
-                />
+          {paymentMode === 'DIGITAL' && (
+            <div className="bg-white p-3 rounded-lg border border-slate-200 space-y-2">
+              <div className="text-xs text-slate-600">
+                Collect the exact bill amount using your printed UPI QR code or
+                card machine.
               </div>
-              <div>
-                <label className="block text-[10px] text-slate-500 mb-0.5">UPI Portion (₹)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={upiRupees}
-                  onChange={(e) => setUpiRupees(e.target.value)}
-                  className="w-full px-2 py-1 rounded border border-slate-300 text-right font-mono"
-                />
-              </div>
-            </div>
-          )}
 
-          {(paymentMode === 'UPI' || (paymentMode === 'SPLIT' && upiPaiseNum > 0)) && (
-            <UpiPanel
-              amountPaise={paymentMode === 'UPI' ? grandTotalPaise : upiPaiseNum}
-              note={`${settings.storeName} Bill`}
-              upiId={settings.upiId}
-              upiTxnRef={upiTxnRef}
-              onChangeTxnRef={setUpiTxnRef}
-              upiStatus={upiStatus}
-              onChangeUpiStatus={setUpiStatus}
-            />
+              <label className="flex items-start gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={digitalConfirmed}
+                  onChange={(e) => {
+                    setDigitalConfirmed(e.target.checked);
+                    setErrorBanner(null);
+                  }}
+                  className="mt-0.5"
+                />
+                I confirm that the customer's UPI or card payment was received
+                successfully.
+              </label>
+            </div>
           )}
 
           <div className="space-y-1 text-xs tabular-nums pt-1">
             <div className="flex justify-between text-slate-500">
               <span>Taxable + GST (CGST+SGST)</span>
+
               <span>
                 {formatInrFromPaise(preview?.taxablePaise ?? 0)} +{' '}
-                {formatInrFromPaise((preview?.cgstPaise ?? 0) + (preview?.sgstPaise ?? 0) + (preview?.igstPaise ?? 0))}
+                {formatInrFromPaise(
+                  (preview?.cgstPaise ?? 0) +
+                    (preview?.sgstPaise ?? 0) +
+                    (preview?.igstPaise ?? 0)
+                )}
               </span>
             </div>
+
             {(preview?.totalDiscountPaise ?? 0) > 0 && (
               <div className="flex justify-between text-emerald-700 font-medium">
                 <span>Total Discount</span>
-                <span>-{formatInrFromPaise(preview?.totalDiscountPaise ?? 0)}</span>
+                <span>
+                  -{formatInrFromPaise(preview?.totalDiscountPaise ?? 0)}
+                </span>
               </div>
             )}
+
             <div className="flex items-baseline justify-between pt-1.5 border-t border-slate-200">
-              <span className="text-sm font-bold text-slate-900">Grand Total</span>
+              <span className="text-sm font-bold text-slate-900">
+                Grand Total
+              </span>
+
               <span className="text-xl font-extrabold text-emerald-700">
                 {formatInrFromPaise(grandTotalPaise)}
               </span>
@@ -623,15 +860,20 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
             className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-sm font-bold shadow-sm transition-colors flex items-center justify-center gap-2"
           >
             <CheckCircle2 className="w-4 h-4" />
-            {submitting ? 'Generating Bill...' : `Complete & Print Bill (F9)`}
+            {submitting ? 'Generating Bill...' : 'Complete & Print Bill'}
           </button>
         </div>
       </div>
 
       <MultiMrpModal
         product={mrpModalProduct}
-        onClose={() => setMrpModalProduct(null)}
-        onSelectBatch={addBatchToCart}
+        onClose={() => {
+          setMrpModalProduct(null);
+        }}
+        onSelectBatch={(product, batch) => {
+          addBatchToCart(product, batch);
+          setMrpModalProduct(null);
+        }}
       />
 
       <Modal
@@ -647,7 +889,12 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
         {completedSale && (
           <div className="space-y-4">
             <Receipt80mm sale={completedSale} settings={settings} />
-            <PrintActions saleId={completedSale.id} onResultMessage={(m) => setStatusBanner(m)} />
+
+            <PrintActions
+              saleId={completedSale.id}
+              onResultMessage={(m) => setStatusBanner(m)}
+            />
+
             {statusBanner && (
               <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
                 {statusBanner}

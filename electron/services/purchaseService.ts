@@ -21,6 +21,7 @@ import type { PurchaseLineInput, PurchaseLineRecord, PurchaseRecord } from '../.
 export function createPurchase(input: {
   supplierId: number;
   invoiceDate: string;
+  supplierInvoiceNumber?: string | null;
   notes?: string | null;
   lines: PurchaseLineInput[];
 }): PurchaseRecord {
@@ -28,6 +29,11 @@ export function createPurchase(input: {
   const invoiceDate = validateIsoDate(input.invoiceDate, 'Invoice date');
   if (!Array.isArray(input.lines) || input.lines.length === 0) {
     throw new AppError('VALIDATION_ERROR', 'Purchase must include at least one item line.');
+  }
+  const supplierInvoiceNumber = input.supplierInvoiceNumber?.trim() || null;
+
+  if (supplierInvoiceNumber && supplierInvoiceNumber.length > 100) {
+    throw new AppError('VALIDATION_ERROR', 'Supplier invoice number cannot exceed 100 characters.');
   }
 
   const db = getDb();
@@ -68,6 +74,16 @@ export function createPurchase(input: {
 
     for (const rawLine of input.lines) {
       const productId = requirePositiveId(rawLine.productId, 'productId');
+            const supplierProduct = db.prepare(
+        'SELECT 1 FROM supplier_products WHERE supplier_id = ? AND product_id = ?'
+      ).get(supplierId, productId);
+
+      if (!supplierProduct) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'This product is not linked to the selected supplier.'
+        );
+      }
       const prod = db.prepare('SELECT id, name, unit FROM products WHERE id = ?').get(productId) as
         | { id: number; name: string; unit: string }
         | undefined;
@@ -156,13 +172,18 @@ export function createPurchase(input: {
       });
     }
 
-    const pRes = db.prepare(`
-      INSERT INTO purchases (purchase_number, supplier_id, invoice_date, subtotal_paise, cgst_paise, sgst_paise, igst_paise, total_paise, notes, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        const pRes = db.prepare(`
+      INSERT INTO purchases (
+        purchase_number, supplier_id, invoice_date, supplier_invoice_number,
+        subtotal_paise, cgst_paise, sgst_paise, igst_paise,
+        total_paise, notes, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       purchaseNumber,
       supplierId,
       invoiceDate,
+      supplierInvoiceNumber,
       subtotalPaise,
       cgstPaise,
       sgstPaise,
@@ -240,6 +261,9 @@ export function listPurchases(limit = 50): PurchaseRecord[] {
     supplierGstin: r.supplier_gstin ? String(r.supplier_gstin) : null,
     supplierStateCode: String(r.supplier_state_code || '33'),
     invoiceDate: String(r.invoice_date),
+    supplierInvoiceNumber: r.supplier_invoice_number == null
+      ? null
+      : String(r.supplier_invoice_number),
     subtotalPaise: Number(r.subtotal_paise),
     cgstPaise: Number(r.cgst_paise),
     sgstPaise: Number(r.sgst_paise),
@@ -304,6 +328,9 @@ export function getPurchaseById(id: number): PurchaseRecord {
     supplierGstin: r.supplier_gstin ? String(r.supplier_gstin) : null,
     supplierStateCode: String(r.supplier_state_code || '33'),
     invoiceDate: String(r.invoice_date),
+    supplierInvoiceNumber: r.supplier_invoice_number == null
+      ? null
+      : String(r.supplier_invoice_number),
     subtotalPaise: Number(r.subtotal_paise),
     cgstPaise: Number(r.cgst_paise),
     sgstPaise: Number(r.sgst_paise),
@@ -313,4 +340,54 @@ export function getPurchaseById(id: number): PurchaseRecord {
     createdAt: String(r.created_at),
     lines,
   };
+}
+
+export function updatePurchaseSupplierInvoiceNumber(
+  purchaseId: number,
+  invoiceNumber: string | null
+): PurchaseRecord {
+  const id = requirePositiveId(purchaseId, 'purchaseId');
+  const value = invoiceNumber?.trim() || null;
+
+  if (value && value.length > 100) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'Supplier invoice number cannot exceed 100 characters.'
+    );
+  }
+
+  const db = getDb();
+
+  const purchase = db.prepare(
+    'SELECT id, supplier_id FROM purchases WHERE id = ?'
+  ).get(id) as { id: number; supplier_id: number } | undefined;
+
+  if (!purchase) {
+    throw new AppError('NOT_FOUND', 'Purchase not found.');
+  }
+
+  try {
+    db.prepare(`
+      UPDATE purchases
+      SET supplier_invoice_number = ?
+      WHERE id = ?
+    `).run(value, id);
+  } catch (error) {
+    if (String(error).includes('UNIQUE constraint failed')) {
+      throw new AppError(
+        'VALIDATION_ERROR',
+        'This supplier invoice number is already used for this supplier.'
+      );
+    }
+    throw error;
+  }
+
+  writeAuditLog(
+    'PURCHASE_SUPPLIER_INVOICE_UPDATED',
+    'PURCHASE',
+    id,
+    { supplierInvoiceNumber: value }
+  );
+
+  return getPurchaseById(id);
 }

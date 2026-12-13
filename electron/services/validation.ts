@@ -56,9 +56,9 @@ export function validateUnit(unit: unknown): string {
 
 export function validateGstRate(rate: unknown): number {
   const r = Number(rate);
-  if (!Number.isFinite(r) || r < 0 || r > 28) {
-    throw new AppError('VALIDATION_ERROR', 'GST rate must be between 0% and 28%.');
-  }
+  if (!Number.isFinite(r) || r < 0 || r > 40) {
+  throw new AppError('VALIDATION_ERROR', 'GST rate must be between 0% and 40%.');
+}
   return Math.round(r * 100) / 100;
 }
 

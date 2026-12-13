@@ -71,17 +71,54 @@ export function lookupProductsByCode(code: string): Product[] {
 }
 
 export function saveProduct(input: ProductInput): Product {
-  const sku = requireNonEmptyString(input.sku, 'SKU').toUpperCase();
-  const name = requireNonEmptyString(input.name, 'Product name');
-  const category = requireNonEmptyString(input.category || 'General', 'Category');
-  const unit = validateUnit(input.unit);
-  const gstRate = validateGstRate(input.gstRatePercent);
-  const hsnCode = requireNonEmptyString(input.hsnCode || '1905', 'HSN code');
-  const reorderLevel = Math.max(0, Number(input.reorderLevel ?? 10));
-  const barcode = input.barcode?.trim() ? input.barcode.trim() : null;
-  const shortCode = input.shortCode?.trim() ? input.shortCode.trim() : null;
+ 
+const db = getDb();
 
-  const db = getDb();
+const name = requireNonEmptyString(input.name, 'Product name');
+const category = requireNonEmptyString(input.category || 'General', 'Category');
+const unit = validateUnit(input.unit);
+const gstRate = validateGstRate(input.gstRatePercent);
+const hsnCode = requireNonEmptyString(input.hsnCode || '1905', 'HSN code');
+const reorderLevel = Math.max(0, Number(input.reorderLevel ?? 10));
+const barcode = input.barcode?.trim() ? input.barcode.trim() : null;
+const shortCode = input.shortCode?.trim() ? input.shortCode.trim() : null;
+
+// Generate a unique SKU if the user leaves it blank.
+let sku = input.sku?.trim().toUpperCase() || '';
+
+if (!sku && input.id) {
+  const existing = db.prepare(
+    'SELECT sku FROM products WHERE id = ?'
+  ).get(input.id) as { sku: string } | undefined;
+
+  if (!existing) {
+    throw new AppError('NOT_FOUND', 'Product not found.');
+  }
+
+  sku = existing.sku;
+}
+
+if (!sku) {
+  let attempts = 0;
+
+  do {
+    sku = `SKU-${Date.now().toString(36).toUpperCase()}-${Math.random()
+      .toString(36)
+      .slice(2, 6)
+      .toUpperCase()}`;
+
+    const existing = db.prepare(
+      'SELECT id FROM products WHERE sku = ?'
+    ).get(sku);
+
+    attempts++;
+
+    if (attempts > 10) {
+      throw new AppError('VALIDATION_ERROR', 'Could not generate a unique SKU.');
+    }
+  } while (db.prepare('SELECT id FROM products WHERE sku = ?').get(sku));
+}
+
   const now = new Date().toISOString();
 
   let productId: number;
@@ -159,13 +196,90 @@ export function saveProduct(input: ProductInput): Product {
   return hydrateProduct(db, row);
 }
 
-export function toggleProductActive(id: number, isActive: boolean): { updated: boolean } {
-  const pid = requirePositiveId(id, 'productId');
+export function toggleProductActive(
+  id: number,
+  isActive: boolean
+): { updated: boolean } {
   const db = getDb();
+  const pid = requirePositiveId(id, 'productId');
+
   const info = db
     .prepare('UPDATE products SET is_active = ?, updated_at = ? WHERE id = ?')
     .run(isActive ? 1 : 0, new Date().toISOString(), pid);
-  if (info.changes === 0) throw new AppError('NOT_FOUND', 'Product not found.');
-  writeAuditLog(isActive ? 'PRODUCT_ACTIVATED' : 'PRODUCT_DEACTIVATED', 'PRODUCT', pid);
+
+  if (info.changes === 0) {
+    throw new AppError('NOT_FOUND', 'Product not found.');
+  }
+
+  writeAuditLog(
+    isActive ? 'PRODUCT_ACTIVATED' : 'PRODUCT_DEACTIVATED',
+    'PRODUCT',
+    pid
+  );
+
   return { updated: true };
+}
+
+export function deleteProduct(
+  id: number
+): { deleted: boolean; archived: boolean } {
+  const db = getDb();
+  const pid = requirePositiveId(id, 'productId');
+
+  const product = db.prepare(
+    'SELECT id, name, is_active FROM products WHERE id = ?'
+  ).get(pid) as
+    | { id: number; name: string; is_active: number }
+    | undefined;
+
+  if (!product) {
+    throw new AppError('NOT_FOUND', 'Product not found.');
+  }
+
+  const result = db.transaction(() => {
+    const history = db.prepare(`
+      SELECT
+        (SELECT COUNT(*) FROM purchase_items WHERE product_id = ?) AS purchases,
+        (SELECT COUNT(*) FROM sale_items WHERE product_id = ?) AS sales,
+        (SELECT COUNT(*) FROM stock_movements WHERE product_id = ?) AS movements,
+        (SELECT COALESCE(SUM(stock_qty), 0) FROM product_batches WHERE product_id = ?) AS stock
+    `).get(pid, pid, pid, pid) as {
+      purchases: number;
+      sales: number;
+      movements: number;
+      stock: number;
+    };
+
+    const hasHistory =
+      history.purchases > 0 ||
+      history.sales > 0 ||
+      history.movements > 0 ||
+      Number(history.stock) > 0;
+
+    if (hasHistory) {
+      db.prepare(`
+        UPDATE products
+        SET is_active = 0, updated_at = ?
+        WHERE id = ?
+      `).run(new Date().toISOString(), pid);
+
+      writeAuditLog('PRODUCT_DELETED_ARCHIVED', 'PRODUCT', pid, {
+        name: product.name,
+      });
+
+      return { deleted: true, archived: true };
+    }
+
+    // No transaction history or stock: safe to permanently delete.
+    db.prepare('DELETE FROM product_batches WHERE product_id = ?').run(pid);
+    db.prepare('DELETE FROM products WHERE id = ?').run(pid);
+
+    writeAuditLog('PRODUCT_DELETED_PERMANENTLY', 'PRODUCT', pid, {
+      name: product.name,
+    });
+
+    return { deleted: true, archived: false };
+  });
+
+  return result();
 }

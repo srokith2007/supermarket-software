@@ -1,8 +1,11 @@
-export type PaymentMode = 'CASH' | 'UPI' | 'SPLIT';
+export type PaymentMode = 'CASH' | 'DIGITAL';
+
+// Supports payment modes from existing historical sales.
+export type HistoricalPaymentMode = 'CASH' | 'UPI' | 'SPLIT' | 'DIGITAL';
+
 export type UpiStatus = 'NONE' | 'PENDING' | 'PAID' | 'FAILED';
 export type SaleStatus = 'COMPLETED' | 'CANCELLED';
 export type StockReason = 'OPENING' | 'PURCHASE' | 'SALE' | 'RETURN' | 'DAMAGE' | 'EXPIRED' | 'ADJUSTMENT';
-
 export interface AppErrorPayload {
   code: string;
   message: string;
@@ -19,7 +22,7 @@ export interface StoreSettings {
   addressLine2: string;
   cityStatePin: string;
   gstin: string;
-  stateCode: string; // '33' for Tamil Nadu
+  stateCode: string;
   phone: string;
   upiId: string;
   upiPayeeName: string;
@@ -44,7 +47,7 @@ export interface ProductBatch {
 
 export interface Product {
   id: number;
-  sku: string;
+  sku?: string;
   barcode: string | null;
   shortCode: string | null;
   name: string;
@@ -101,6 +104,15 @@ export interface SupplierInput {
   stateCode: string;
   address?: string | null;
 }
+export interface SupplierProduct {
+  id: number;
+  supplierId: number;
+  productId: number;
+  productName: string;
+  sku: string;
+  purchaseRatePaise: number | null;
+  supplierProductCode: string | null;
+}
 
 export interface PurchaseLineInput {
   productId: number;
@@ -136,6 +148,7 @@ export interface PurchaseRecord {
   supplierGstin: string | null;
   supplierStateCode: string;
   invoiceDate: string;
+  supplierInvoiceNumber: string | null;
   subtotalPaise: number;
   cgstPaise: number;
   sgstPaise: number;
@@ -188,15 +201,23 @@ export interface SalePreview {
 }
 
 export interface CreateSaleInput {
-  customerName?: string | null;
-  customerPhone?: string | null;
-  customerStateCode?: string;
   items: CartLineInput[];
   billDiscountPaise?: number;
+  customerName?: string;
+  customerPhone?: string;
+  customerStateCode?: string;
+
+  // Only two payment methods for new sales
   paymentMode: PaymentMode;
+
   cashAmountPaise: number;
-  upiAmountPaise: number;
-  upiTxnRef?: string | null;
+  upiAmountPaise?: number;
+
+  // Digital payment confirmation
+  digitalAmountPaise?: number;
+  digitalConfirmed?: boolean;
+
+  upiTxnRef?: string;
   upiStatus?: UpiStatus;
 }
 
@@ -205,7 +226,7 @@ export interface SaleRecord extends SalePreview {
   invoiceNumber: string;
   customerName: string | null;
   customerPhone: string | null;
-  paymentMode: PaymentMode;
+  paymentMode: HistoricalPaymentMode;
   cashAmountPaise: number;
   upiAmountPaise: number;
   upiTxnRef: string | null;
@@ -237,8 +258,7 @@ export interface DashboardSummary {
   todayBillsCount: number;
   cancelledBillsCount: number;
   cashCollectedPaise: number;
-  upiPaidPaise: number;
-  upiPendingPaise: number;
+  digitalCollectedPaise: number;
   lowStockProducts: Array<{
     productId: number;
     sku: string;
@@ -277,6 +297,12 @@ export interface SessionState {
   unlocked: boolean;
 }
 
+export interface LogExportResult {
+  cancelled?: boolean;
+  exported?: boolean;
+  outputDirectory?: string;
+}
+
 export interface AppApi {
   session: {
     status: () => Promise<ApiResult<SessionState>>;
@@ -284,16 +310,20 @@ export interface AppApi {
     lock: () => Promise<ApiResult<{ unlocked: boolean }>>;
     setPin: (currentPin: string | null, newPin: string) => Promise<ApiResult<{ updated: boolean }>>;
   };
+
   settings: {
     get: () => Promise<ApiResult<StoreSettings>>;
     update: (patch: Partial<StoreSettings>) => Promise<ApiResult<StoreSettings>>;
   };
+
   products: {
-    list: (search?: string) => Promise<ApiResult<Product[]>>;
-    lookup: (code: string) => Promise<ApiResult<Product[]>>;
-    save: (input: ProductInput) => Promise<ApiResult<Product>>;
-    toggleActive: (id: number, isActive: boolean) => Promise<ApiResult<{ updated: boolean }>>;
-  };
+  list: (search?: string) => Promise<ApiResult<Product[]>>;
+  lookup: (code: string) => Promise<ApiResult<Product[]>>;
+  save: (input: ProductInput) => Promise<ApiResult<Product>>;
+  toggleActive: (id: number, isActive: boolean) => Promise<ApiResult<{ updated: boolean }>>;
+  delete: (id: number) => Promise<ApiResult<{ deleted: boolean; archived: boolean }>>;
+};
+
   batches: {
     save: (input: {
       id?: number;
@@ -306,23 +336,43 @@ export interface AppApi {
       isActive?: boolean;
     }) => Promise<ApiResult<ProductBatch>>;
   };
-  stock: {
-    adjust: (input: StockAdjustmentInput) => Promise<ApiResult<{ batch: ProductBatch; totalStock: number }>>;
+
+    stock: {
+    adjust: (input: StockAdjustmentInput) =>
+      Promise<ApiResult<{ batch: ProductBatch; totalStock: number }>>;
   };
+
   suppliers: {
-    list: (search?: string) => Promise<ApiResult<Supplier[]>>;
-    save: (input: SupplierInput) => Promise<ApiResult<Supplier>>;
-  };
-  purchases: {
+  list: (search?: string) => Promise<ApiResult<Supplier[]>>;
+  save: (input: SupplierInput) => Promise<ApiResult<Supplier>>;
+  listProducts: (supplierId: number) => Promise<ApiResult<SupplierProduct[]>>;
+  addProduct: (input: {
+    supplierId: number;
+    productId: number;
+    purchaseRatePaise?: number | null;
+    supplierProductCode?: string | null;
+  }) => Promise<ApiResult<SupplierProduct>>;
+  removeProduct: (
+    supplierId: number,
+    productId: number
+  ) => Promise<ApiResult<{ removed: boolean }>>;
+};
+    purchases: {
     list: (limit?: number) => Promise<ApiResult<PurchaseRecord[]>>;
     getById: (id: number) => Promise<ApiResult<PurchaseRecord>>;
     create: (input: {
       supplierId: number;
       invoiceDate: string;
+      supplierInvoiceNumber?: string | null;
       notes?: string | null;
       lines: PurchaseLineInput[];
     }) => Promise<ApiResult<PurchaseRecord>>;
+    updateSupplierInvoiceNumber: (
+  purchaseId: number,
+  invoiceNumber: string | null
+) => Promise<ApiResult<PurchaseRecord>>;
   };
+
   sales: {
     preview: (input: {
       items: CartLineInput[];
@@ -334,19 +384,29 @@ export interface AppApi {
     getById: (id: number) => Promise<ApiResult<SaleRecord>>;
     cancel: (id: number, reason: string) => Promise<ApiResult<SaleRecord>>;
   };
+
   payment: {
     generateUpiQr: (amountPaise: number, note: string) => Promise<ApiResult<{ uri: string; dataUrl: string }>>;
     verifyUpi: (saleId: number, status: 'PAID' | 'FAILED', txnRef?: string | null) => Promise<ApiResult<SaleRecord>>;
   };
+
   dashboard: {
     summary: () => Promise<ApiResult<DashboardSummary>>;
   };
+
   backup: {
-    create: () => Promise<ApiResult<BackupInfo>>;
-    list: () => Promise<ApiResult<BackupInfo[]>>;
-    restore: (fileName: string) => Promise<ApiResult<{ restored: boolean; safetyBackup: string }>>;
-  };
+  create: () => Promise<ApiResult<BackupInfo>>;
+  list: () => Promise<ApiResult<BackupInfo[]>>;
+  restore: (fileName: string) => Promise<ApiResult<{ restored: boolean; safetyBackup: string }>>;
+  download: () => Promise<ApiResult<{ cancelled: boolean; downloaded?: boolean; filePath?: string }>>;
+  restoreFromFile: () => Promise<ApiResult<{ restored: boolean; safetyBackup: string; cancelled?: boolean }>>;
+};
+
   print: {
     receipt80mm: (saleId: number, savePdf?: boolean) => Promise<ApiResult<PrintReceiptResult>>;
+  };
+
+  logs: {
+    export: () => Promise<ApiResult<LogExportResult>>;
   };
 }

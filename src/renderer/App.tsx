@@ -4,6 +4,7 @@ import {
   LayoutDashboard,
   Package,
   Truck,
+  Users,
   History,
   Settings,
   Lock,
@@ -17,8 +18,9 @@ import { Purchases } from './pages/Purchases';
 import { SalesHistory } from './pages/SalesHistory';
 import { SettingsBackup } from './pages/SettingsBackup';
 import type { StoreSettings } from '@shared/types';
+import { Suppliers } from './pages/Suppliers';
 
-type RouteKey = 'pos' | 'dashboard' | 'products' | 'purchases' | 'sales' | 'settings';
+type RouteKey = 'pos' | 'dashboard' | 'products' | 'suppliers' | 'purchases' | 'sales' | 'settings';
 
 const DEFAULT_SETTINGS: StoreSettings = {
   storeName: 'Annai Super Mart',
@@ -92,6 +94,7 @@ export function App() {
     { key: 'pos', label: 'Billing', icon: ShoppingBag },
     { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { key: 'products', label: 'Inventory', icon: Package },
+    { key: 'suppliers', label: 'Suppliers', icon: Users },
     { key: 'purchases', label: 'Purchases', icon: Truck },
     { key: 'sales', label: 'Sales', icon: History },
     { key: 'settings', label: 'Settings', icon: Settings },
@@ -137,14 +140,15 @@ export function App() {
         </button>
       </aside>
 
-      {/* Main Content Area */}
-      <main className="flex-1 min-w-0 overflow-y-auto">
-        {route === 'pos' && <PosBilling settings={settings} />}
-        {route === 'dashboard' && <Dashboard />}
-        {route === 'products' && <ProductsStock />}
-        {route === 'purchases' && <Purchases />}
-        {route === 'sales' && <SalesHistory settings={settings} />}
-        {route === 'settings' && (
+    {/* Main Content Area */}
+<main className="flex-1 min-w-0 overflow-y-auto">
+  {route === 'pos' && <PosBilling settings={settings} />}
+  {route === 'dashboard' && <Dashboard />}
+  {route === 'products' && <ProductsStock />}
+  {route === 'suppliers' && <Suppliers />}
+  {route === 'purchases' && <Purchases />}
+  {route === 'sales' && <SalesHistory settings={settings} />}
+  {route === 'settings' && (
           <SettingsBackup
             settings={settings}
             onSettingsUpdated={setSettings}

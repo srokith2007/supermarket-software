@@ -170,6 +170,7 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_purchases_date ON purchases(invoice_date);
   `);
 
+  
   const existing = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get();
   if (!existing) {
     db.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)').run(
@@ -177,5 +178,53 @@ export function runMigrations(db: Database.Database): void {
       'initial_schema',
       new Date().toISOString()
     );
+  }
+
+  const supplierProductsMigration = db.prepare(
+    'SELECT version FROM schema_migrations WHERE version = 2'
+  ).get();
+
+  if (!supplierProductsMigration) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS supplier_products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE CASCADE,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+        purchase_rate_paise INTEGER,
+        supplier_product_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(supplier_id, product_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_supplier_products_supplier
+      ON supplier_products(supplier_id);
+
+      CREATE INDEX IF NOT EXISTS idx_supplier_products_product
+      ON supplier_products(product_id);
+    `);
+
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(2, 'supplier_products', new Date().toISOString());
+  }
+    const supplierInvoiceMigration = db.prepare(
+    'SELECT version FROM schema_migrations WHERE version = 3'
+  ).get();
+
+  if (!supplierInvoiceMigration) {
+    db.exec(`
+      ALTER TABLE purchases
+      ADD COLUMN supplier_invoice_number TEXT;
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_supplier_invoice
+      ON purchases(supplier_id, supplier_invoice_number)
+      WHERE supplier_invoice_number IS NOT NULL
+        AND supplier_invoice_number != '';
+    `);
+
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(3, 'supplier_invoice_number', new Date().toISOString());
   }
 }

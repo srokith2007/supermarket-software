@@ -1,3 +1,4 @@
+
 import { getDb } from '../db/connection';
 import { getStoreSettings } from './settingsService';
 import { listSales } from './salesService';
@@ -22,11 +23,10 @@ export function getDashboardSummary(): DashboardSummary {
         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN grand_total_paise ELSE 0 END), 0) AS total_sales,
         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed_cnt,
         COALESCE(SUM(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelled_cnt,
-        COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN cash_amount_paise ELSE 0 END), 0) AS cash_paid,
-        COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND upi_status = 'PAID' THEN upi_amount_paise ELSE 0 END), 0) AS upi_paid,
-        COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND upi_status = 'PENDING' THEN upi_amount_paise ELSE 0 END), 0) AS upi_pending
+        COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND payment_mode = 'CASH' THEN grand_total_paise ELSE 0 END), 0) AS cash_paid,
+        COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND payment_mode IN ('DIGITAL', 'UPI') AND upi_status = 'PAID' THEN upi_amount_paise ELSE 0 END), 0) AS digital_paid
       FROM sales
-      WHERE substr(created_at, 1, 10) = ?
+      WHERE date(created_at, 'localtime') = ?
     `)
     .get(today) as Record<string, unknown>;
 
@@ -59,10 +59,14 @@ export function getDashboardSummary(): DashboardSummary {
     .all(today) as Array<Record<string, unknown>>;
 
   const nowMs = new Date(`${today}T00:00:00Z`).getTime();
+
   const nearExpiryBatches = nearExpiryRows.map((r) => {
     const expStr = String(r.expiry_date);
     const expMs = new Date(`${expStr}T00:00:00Z`).getTime();
-    const daysLeft = Math.round((expMs - nowMs) / (1000 * 60 * 60 * 24));
+    const daysLeft = Math.round(
+      (expMs - nowMs) / (1000 * 60 * 60 * 24)
+    );
+
     return {
       batchId: Number(r.batch_id),
       productId: Number(r.product_id),
@@ -82,8 +86,7 @@ export function getDashboardSummary(): DashboardSummary {
     todayBillsCount: Number(salesAgg.completed_cnt || 0),
     cancelledBillsCount: Number(salesAgg.cancelled_cnt || 0),
     cashCollectedPaise: Number(salesAgg.cash_paid || 0),
-    upiPaidPaise: Number(salesAgg.upi_paid || 0),
-    upiPendingPaise: Number(salesAgg.upi_pending || 0),
+    digitalCollectedPaise: Number(salesAgg.digital_paid || 0),
     lowStockProducts: lowStockRows.map((r) => ({
       productId: Number(r.product_id),
       sku: String(r.sku),

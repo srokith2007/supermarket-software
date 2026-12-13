@@ -1,3 +1,4 @@
+
 import { getDb } from '../db/connection';
 
 export function writeAuditLog(
@@ -7,8 +8,15 @@ export function writeAuditLog(
   meta?: Record<string, unknown>
 ): void {
   const db = getDb();
+
   db.prepare(`
-    INSERT INTO audit_logs (action, entity, entity_id, meta_json, created_at)
+    INSERT INTO audit_logs (
+      action,
+      entity,
+      entity_id,
+      meta_json,
+      created_at
+    )
     VALUES (?, ?, ?, ?, ?)
   `).run(
     action,
