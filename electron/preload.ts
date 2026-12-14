@@ -23,7 +23,7 @@ const api: AppApi = {
     save: (input) => ipcRenderer.invoke(IPC.PRODUCTS_SAVE, input),
     toggleActive: (id, isActive) =>
       ipcRenderer.invoke(IPC.PRODUCTS_TOGGLE_ACTIVE, id, isActive),
-      delete: (id) => ipcRenderer.invoke(IPC.PRODUCTS_DELETE, id),
+    delete: (id) => ipcRenderer.invoke(IPC.PRODUCTS_DELETE, id),
   },
 
   batches: {
@@ -35,26 +35,26 @@ const api: AppApi = {
   },
 
   suppliers: {
-  list: (search) => ipcRenderer.invoke(IPC.SUPPLIERS_LIST, search),
-  save: (input) => ipcRenderer.invoke(IPC.SUPPLIERS_SAVE, input),
-  listProducts: (supplierId) =>
-    ipcRenderer.invoke(IPC.SUPPLIER_PRODUCTS_LIST, supplierId),
-  addProduct: (input) =>
-    ipcRenderer.invoke(IPC.SUPPLIER_PRODUCTS_ADD, input),
-  removeProduct: (supplierId, productId) =>
-    ipcRenderer.invoke(IPC.SUPPLIER_PRODUCTS_REMOVE, supplierId, productId),
-},
+    list: (search) => ipcRenderer.invoke(IPC.SUPPLIERS_LIST, search),
+    save: (input) => ipcRenderer.invoke(IPC.SUPPLIERS_SAVE, input),
+    listProducts: (supplierId) =>
+      ipcRenderer.invoke(IPC.SUPPLIER_PRODUCTS_LIST, supplierId),
+    addProduct: (input) =>
+      ipcRenderer.invoke(IPC.SUPPLIER_PRODUCTS_ADD, input),
+    removeProduct: (supplierId, productId) =>
+      ipcRenderer.invoke(IPC.SUPPLIER_PRODUCTS_REMOVE, supplierId, productId),
+  },
 
   purchases: {
     list: (limit) => ipcRenderer.invoke(IPC.PURCHASES_LIST, limit),
     getById: (id) => ipcRenderer.invoke(IPC.PURCHASES_GET, id),
     create: (input) => ipcRenderer.invoke(IPC.PURCHASES_CREATE, input),
     updateSupplierInvoiceNumber: (purchaseId, invoiceNumber) =>
-  ipcRenderer.invoke(
-    IPC.PURCHASES_UPDATE_SUPPLIER_INVOICE_NUMBER,
-    purchaseId,
-    invoiceNumber
-  ),
+      ipcRenderer.invoke(
+        IPC.PURCHASES_UPDATE_SUPPLIER_INVOICE_NUMBER,
+        purchaseId,
+        invoiceNumber
+      ),
   },
 
   sales: {
@@ -63,6 +63,13 @@ const api: AppApi = {
     list: (filter) => ipcRenderer.invoke(IPC.SALES_LIST, filter),
     getById: (id) => ipcRenderer.invoke(IPC.SALES_GET, id),
     cancel: (id, reason) => ipcRenderer.invoke(IPC.SALES_CANCEL, id, reason),
+  },
+
+  heldBills: {
+    list: () => ipcRenderer.invoke(IPC.HELD_BILLS_LIST),
+    save: (input) => ipcRenderer.invoke(IPC.HELD_BILLS_SAVE, input),
+    resume: (id) => ipcRenderer.invoke(IPC.HELD_BILLS_RESUME, id),
+    delete: (id) => ipcRenderer.invoke(IPC.HELD_BILLS_DELETE, id),
   },
 
   payment: {
@@ -77,12 +84,12 @@ const api: AppApi = {
   },
 
   backup: {
-  create: () => ipcRenderer.invoke(IPC.BACKUP_CREATE),
-  list: () => ipcRenderer.invoke(IPC.BACKUP_LIST),
-  restore: (fileName) => ipcRenderer.invoke(IPC.BACKUP_RESTORE, fileName),
-  download: () => ipcRenderer.invoke(IPC.BACKUP_DOWNLOAD),
-  restoreFromFile: () => ipcRenderer.invoke(IPC.BACKUP_RESTORE_FILE),
-},
+    create: () => ipcRenderer.invoke(IPC.BACKUP_CREATE),
+    list: () => ipcRenderer.invoke(IPC.BACKUP_LIST),
+    restore: (fileName) => ipcRenderer.invoke(IPC.BACKUP_RESTORE, fileName),
+    download: () => ipcRenderer.invoke(IPC.BACKUP_DOWNLOAD),
+    restoreFromFile: () => ipcRenderer.invoke(IPC.BACKUP_RESTORE_FILE),
+  },
 
   print: {
     receipt80mm: (saleId, savePdf) =>

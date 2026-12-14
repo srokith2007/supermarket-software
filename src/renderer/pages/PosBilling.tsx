@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api, unwrap } from '../api';
 import { MultiMrpModal } from '../components/MultiMrpModal';
+import { WeightEntryModal } from '../components/WeightEntryModal';
 import { Receipt80mm } from '../components/Receipt80mm';
 import { PrintActions } from '../components/PrintActions';
 import { Modal } from '../components/Modal';
@@ -26,6 +27,7 @@ import type {
   SalePreview,
   SaleRecord,
   StoreSettings,
+  HeldBillRecord,
 } from '@shared/types';
 
 interface CartEntry extends CartLineInput {
@@ -59,20 +61,30 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   const [digitalConfirmed, setDigitalConfirmed] = useState(false);
 
   const [mrpModalProduct, setMrpModalProduct] = useState<Product | null>(null);
+  const [weightModalSelection, setWeightModalSelection] = useState<{
+    product: Product;
+    batch: Product['batches'][number];
+  } | null>(null);
   const [completedSale, setCompletedSale] = useState<SaleRecord | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [heldBills, setHeldBills] = useState<HeldBillRecord[]>([]);
+  const [loadingHeldBills, setLoadingHeldBills] = useState(false);
+  const [resumingHeldBill, setResumingHeldBill] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scanInProgressRef = useRef(false);
 
   const cartLengthRef = useRef(cart.length);
-  const handleCheckoutRef = useRef<() => void>(() => {});
+  const handleCheckoutRef = useRef<() => void>(() => { });
 
   const previewRequestRef = useRef(0);
   const previousPreviewInputRef = useRef<string | null>(null);
   const previousGrandTotalRef = useRef<number | null>(null);
+  const cashReceivedInputRef = useRef<HTMLInputElement>(null);
+  const cashRupeesRef = useRef(cashRupees);
+  cashRupeesRef.current = cashRupees;
 
   cartLengthRef.current = cart.length;
 
@@ -84,14 +96,189 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       setErrorBanner((err as Error).message);
     }
   };
+  const loadHeldBills = async () => {
+    setLoadingHeldBills(true);
+
+    try {
+      const list = unwrap(await api.heldBills.list());
+      setHeldBills(list);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    } finally {
+      setLoadingHeldBills(false);
+    }
+  };
+
+  const handleHoldBill = async () => {
+    if (cart.length === 0) {
+      setErrorBanner('Add products before holding a bill.');
+      return;
+    }
+
+    try {
+      const saved = unwrap(
+        await api.heldBills.save({
+          items: cart.map((item) => ({
+            productId: item.productId,
+            batchId: item.batchId,
+            qty: item.qty,
+            discountPaise: item.discountPaise,
+          })),
+          billDiscountPaise: billDiscPaise,
+          billDiscountPercent,
+          customerName,
+          customerPhone,
+          paymentMode,
+          cashAmountPaise: rupeesToPaise(Number(cashRupees) || 0),
+        })
+      );
+
+      setHeldBills((prev) => [saved, ...prev]);
+      setCart([]);
+      setCustomerName('');
+      setCustomerPhone('');
+      setPaymentMode('CASH');
+      setCashRupees('0');
+      setBillDiscountRupees('0');
+      setDigitalConfirmed(false);
+      setErrorBanner('');
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    }
+  };
+
+
+
+  const handleResumeBill = async (heldBill: HeldBillRecord) => {
+    if (resumingHeldBill) return;
+
+    let savedCurrentBill: HeldBillRecord | null = null;
+
+    if (cart.length > 0) {
+      const confirmed = window.confirm(
+        'Current bill will be held and the selected bill will be resumed. Continue?'
+      );
+
+      if (!confirmed) return;
+    }
+
+    setResumingHeldBill(true);
+    setErrorBanner(null);
+
+    try {
+      // First hold the current cart, if it has items.
+      if (cart.length > 0) {
+        savedCurrentBill = unwrap(
+          await api.heldBills.save({
+            items: cart.map((item) => ({
+              productId: item.productId,
+              batchId: item.batchId,
+              qty: item.qty,
+              discountPaise: item.discountPaise,
+            })),
+            billDiscountPaise: billDiscPaise,
+            billDiscountPercent,
+            customerName,
+            customerPhone,
+            paymentMode,
+            cashAmountPaise: rupeesToPaise(Number(cashRupees) || 0),
+          })
+        );
+      }
+
+      const restoredCart: CartEntry[] = [];
+
+      for (const savedItem of heldBill.items) {
+        const product = products.find(
+          (p) => p.id === savedItem.productId
+        );
+
+        const batch = product?.batches.find(
+          (b) => b.id === savedItem.batchId
+        );
+
+        if (!product || !batch || !batch.isActive || batch.stockQty < savedItem.qty) {
+          throw new Error(
+            `Product or stock unavailable for product ID ${savedItem.productId}.`
+          );
+        }
+
+        restoredCart.push({
+          key: `${product.id}-${batch.id}`,
+          productId: product.id,
+          batchId: batch.id,
+          productName: product.name,
+          sku: product.sku ?? '',
+          unit: product.unit,
+          batchCode: batch.batchCode,
+          mrpPaise: batch.mrpPaise,
+          sellingPricePaise: batch.sellingPricePaise,
+          stockQty: batch.stockQty,
+          gstRatePercent: product.gstRatePercent,
+          qty: savedItem.qty,
+          discountPaise: savedItem.discountPaise,
+        });
+      }
+
+      // Delete the selected held bill after successful restoration.
+      unwrap(await api.heldBills.delete(heldBill.id));
+
+      // Refresh the held bills list.
+      setHeldBills((prev) => {
+        const remaining = prev.filter(
+          (bill) => bill.id !== heldBill.id
+        );
+
+        return savedCurrentBill
+          ? [savedCurrentBill, ...remaining]
+          : remaining;
+      });
+
+      setCart(restoredCart);
+      setBillDiscountRupees(String(heldBill.billDiscountPercent));
+      setCustomerName(heldBill.customerName);
+      setCustomerPhone(heldBill.customerPhone);
+      setPaymentMode(heldBill.paymentMode);
+      setCashRupees(
+        (heldBill.cashAmountPaise / 100).toFixed(2)
+      );
+
+      // Digital payment must be confirmed again.
+      setDigitalConfirmed(false);
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    } finally {
+      setResumingHeldBill(false);
+    }
+  };
+
+
+  const handleDeleteHeldBill = async (id: number) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete Held Bill #${id}?`
+    );
+
+    if (!confirmed) return;
+
+    try {
+      unwrap(await api.heldBills.delete(id));
+
+      setHeldBills((prev) =>
+        prev.filter((bill) => bill.id !== id)
+      );
+    } catch (err) {
+      setErrorBanner((err as Error).message);
+    }
+  };
 
   // Load products when Billing opens.
   // Do not steal focus when the application window regains focus.
   useEffect(() => {
     void loadProducts();
+    void loadHeldBills();
   }, []);
 
-  
+
   // Register keyboard shortcuts only once.
   // Refs provide the latest cart and checkout function.
   useEffect(() => {
@@ -132,6 +319,33 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
     };
   }, []);
 
+  const billDiscountPercent = Math.min(
+    100,
+    Math.max(0, Number(billDiscountRupees) || 0)
+  );
+
+  const billDiscountBasePaise = cart.reduce((total, item) => {
+    const grossPaise = Math.round(
+      item.qty * item.sellingPricePaise
+    );
+
+    const cappedItemDisc = Math.min(
+      item.discountPaise || 0,
+      grossPaise
+    );
+
+    const afterItemDisc = Math.max(
+      0,
+      grossPaise - cappedItemDisc
+    );
+
+    return total + afterItemDisc;
+  }, 0);
+
+  const billDiscPaise = Math.round(
+    (billDiscountBasePaise * billDiscountPercent) / 100
+  );
+
 
   const categories = useMemo(() => {
     const set = new Set<string>(['ALL']);
@@ -157,12 +371,17 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
         p.name.toLowerCase().includes(q) ||
         (p.sku ?? '').toLowerCase().includes(q) ||
         (p.barcode ?? '').toLowerCase().includes(q) ||
-        (p.shortCode ?? '').toLowerCase().includes(q)
+        (p.shortCode ?? '').toLowerCase().includes(q) ||
+        (p.category ?? '').toLowerCase().includes(q)
       );
     });
   }, [products, searchQuery, selectedCategory]);
 
-  const addBatchToCart = (product: Product, batch: ProductBatch) => {
+  const addBatchToCart = (
+    product: Product,
+    batch: ProductBatch,
+    quantity: number = 1
+  ) => {
     setErrorBanner(null);
 
     if (!batch.isActive || batch.stockQty <= 0) {
@@ -172,13 +391,25 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       return;
     }
 
+    if (
+      !Number.isFinite(quantity) ||
+      quantity <= 0 ||
+      quantity > batch.stockQty
+    ) {
+      setErrorBanner(`Invalid quantity for ${product.name}.`);
+      return;
+    }
+
     const key = `${product.id}-${batch.id}`;
 
     setCart((prev) => {
       const existing = prev.find((c) => c.key === key);
 
       if (existing) {
-        if (existing.qty >= batch.stockQty) {
+        const newQty =
+          Math.round((existing.qty + quantity) * 1000) / 1000;
+
+        if (newQty > batch.stockQty) {
           setErrorBanner(
             `Maximum available stock reached for ${product.name}.`
           );
@@ -186,9 +417,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
         }
 
         return prev.map((c) =>
-          c.key === key
-            ? { ...c, qty: Math.min(batch.stockQty, c.qty + 1) }
-            : c
+          c.key === key ? { ...c, qty: newQty } : c
         );
       }
 
@@ -206,7 +435,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           sellingPricePaise: batch.sellingPricePaise,
           stockQty: batch.stockQty,
           gstRatePercent: product.gstRatePercent,
-          qty: 1,
+          qty: Math.round(quantity * 1000) / 1000,
           discountPaise: 0,
         },
       ];
@@ -232,22 +461,17 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       return;
     }
 
+    if (product.unit.toUpperCase() === 'KG') {
+      setWeightModalSelection({ product, batch: chosen });
+      return;
+    }
+
     addBatchToCart(product, chosen);
   };
 
-  // Barcode scanner: scanner types the barcode and sends Enter.
-  const handleScanEnter = async (
-    e: React.KeyboardEvent<HTMLInputElement>
-  ) => {
-    if (e.key !== 'Enter') return;
-
-    e.preventDefault();
-
-    if (scanInProgressRef.current) return;
-
-    const code = e.currentTarget.value.trim();
-
-    if (!code) return;
+  // Handle barcode received from scanner
+  const handleScanCode = async (code: string) => {
+    if (!code || scanInProgressRef.current) return;
 
     scanInProgressRef.current = true;
     setErrorBanner(null);
@@ -284,15 +508,78 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
     } finally {
       setSearchQuery('');
       scanInProgressRef.current = false;
-
-      // Return to barcode scanning only if no modal is open.
-      requestAnimationFrame(() => {
-        if (!document.querySelector('[role="dialog"]')) {
-          searchInputRef.current?.focus();
-        }
-      });
     }
   };
+
+
+
+  // Detect barcode scanner input globally
+  useEffect(() => {
+    let buffer = '';
+    let firstKeyTime = 0;
+    let lastKeyTime = 0;
+    let scanTarget: EventTarget | null = null;
+    let cashValueBeforeScan = '';
+
+    const handleGlobalScan = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.altKey || e.metaKey) {
+        buffer = '';
+        scanTarget = null;
+        return;
+      }
+
+      const now = Date.now();
+
+      if (e.key === 'Enter') {
+        const duration = now - firstKeyTime;
+        const isScannerInput =
+          buffer.length >= 4 &&
+          duration <= 1000 &&
+          now - lastKeyTime < 150;
+
+        if (isScannerInput) {
+          e.preventDefault();
+          e.stopPropagation();
+
+          if (scanTarget === cashReceivedInputRef.current) {
+            setCashRupees(cashValueBeforeScan);
+          }
+
+          void handleScanCode(buffer);
+        }
+
+        buffer = '';
+        firstKeyTime = 0;
+        lastKeyTime = 0;
+        scanTarget = null;
+        return;
+      }
+
+      if (e.key.length !== 1) {
+        buffer = '';
+        scanTarget = null;
+        return;
+      }
+
+      if (!buffer || now - lastKeyTime > 100) {
+        buffer = e.key;
+        firstKeyTime = now;
+        scanTarget = e.target;
+
+        cashValueBeforeScan = cashRupeesRef.current;
+      } else {
+        buffer += e.key;
+      }
+
+      lastKeyTime = now;
+    };
+
+    window.addEventListener('keydown', handleGlobalScan, true);
+
+    return () => {
+      window.removeEventListener('keydown', handleGlobalScan, true);
+    };
+  }, []);
 
   // Calculate the bill preview.
   // Ignore outdated responses and preserve manually entered cash.
@@ -302,17 +589,17 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
     const runPreview = async () => {
       if (cart.length === 0) {
+        previewRequestRef.current++;
         setPreview(null);
+        setCashRupees('0');
+        setBillDiscountRupees('0');
+        setDigitalConfirmed(false);
         previousPreviewInputRef.current = null;
         previousGrandTotalRef.current = null;
         return;
       }
 
       try {
-        const billDiscPaise = Math.max(
-          0,
-          rupeesToPaise(Number(billDiscountRupees) || 0)
-        );
 
         const inputKey = JSON.stringify({
           items: cart.map((c) => ({
@@ -348,23 +635,6 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
         setPreview(res);
 
-        if (paymentMode === 'CASH') {
-          setCashRupees((current) => {
-            const currentValue = Number(current);
-            const isEmptyOrZero =
-              !current.trim() || !Number.isFinite(currentValue) || currentValue === 0;
-
-            const stillHasPreviousDefault =
-              previousTotal !== null &&
-              rupeesToPaise(currentValue) === previousTotal;
-
-            if (isEmptyOrZero || stillHasPreviousDefault) {
-              return (res.grandTotalPaise / 100).toFixed(2);
-            }
-
-            return current;
-          });
-        }
 
         if (billChanged) {
           setDigitalConfirmed(false);
@@ -421,10 +691,6 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
     setStatusBanner(null);
 
     try {
-      const billDiscPaise = Math.max(
-        0,
-        rupeesToPaise(Number(billDiscountRupees) || 0)
-      );
 
       const totalPaise = preview.grandTotalPaise;
       let cashPaise = 0;
@@ -502,7 +768,12 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={handleScanEnter}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleScanCode(e.currentTarget.value.trim());
+                  }
+                }}
                 autoComplete="off"
                 autoFocus
                 placeholder="Scan barcode, enter short code, or search item name..."
@@ -533,11 +804,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                   setSelectedCategory(cat);
                   searchInputRef.current?.focus();
                 }}
-                className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${
-                  selectedCategory === cat
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
+                className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap transition-colors ${selectedCategory === cat
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
               >
                 {cat === 'ALL' ? 'All Items' : cat}
               </button>
@@ -604,11 +874,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                   </div>
 
                   <div
-                    className={`text-[10px] font-normal mt-0.5 ${
-                      p.totalStock <= p.reorderLevel
-                        ? 'text-amber-700'
-                        : 'text-slate-500'
-                    }`}
+                    className={`text-[10px] font-normal mt-0.5 ${p.totalStock <= p.reorderLevel
+                      ? 'text-amber-700'
+                      : 'text-slate-500'
+                      }`}
                   >
                     {p.totalStock} {p.unit}
                   </div>
@@ -631,17 +900,87 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
             </span>
           </div>
 
-          {cart.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setCart([])}
-              className="text-xs font-medium text-red-600 hover:text-red-700"
-            >
-              Clear All
-            </button>
-          )}
+          <div className="flex items-center gap-3">
+            {cart.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleHoldBill()}
+                  className="text-xs font-semibold text-blue-600 hover:text-blue-700"
+                >
+                  Hold Bill
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCart([]);
+                    setCashRupees('0');
+                    setBillDiscountRupees('0');
+                    setDigitalConfirmed(false);
+                    setErrorBanner(null);
+                  }}
+                  className="text-xs font-medium text-red-600 hover:text-red-700"
+                >
+                  Clear All
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
+
+        {heldBills.length > 0 && (
+          <div className="px-3 py-2 border-b border-slate-200 bg-blue-50/50">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-bold text-slate-800">
+                Held Bills ({heldBills.length})
+              </h3>
+
+              {loadingHeldBills && (
+                <span className="text-[10px] text-slate-500">Loading...</span>
+              )}
+            </div>
+
+            <div className="space-y-2 max-h-36 overflow-y-auto">
+              {heldBills.map((bill) => (
+                <div
+                  key={bill.id}
+                  className="flex items-center justify-between gap-2 p-2 rounded-lg border border-slate-200 bg-white"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800">
+                      Bill #{bill.id}
+                    </div>
+
+                    <div className="text-[10px] text-slate-500 truncate">
+                      {bill.customerName || 'Walk-in Customer'}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={resumingHeldBill || loadingHeldBills}
+                      onClick={() => handleResumeBill(bill)}
+                      className="px-3 py-1.5 rounded-md bg-blue-600 text-white text-[10px] font-semibold hover:bg-blue-700 disabled:opacity-40"
+                    >
+                      Resume
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteHeldBill(bill.id)}
+                      className="px-2 py-1.5 rounded-md border border-red-200 text-red-600 text-[10px] font-semibold hover:bg-red-50"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100 px-3">
           {cart.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-slate-400 py-12">
@@ -670,19 +1009,31 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                 <div className="flex items-center gap-1 tabular-nums">
                   <button
                     type="button"
-                    onClick={() => updateCartQty(item.key, -1)}
+                    onClick={() =>
+                      updateCartQty(
+                        item.key,
+                        item.unit.toUpperCase() === 'KG' ? -0.001 : -1
+                      )
+                    }
                     className="w-6 h-6 rounded border border-slate-300 flex items-center justify-center text-slate-700 hover:bg-slate-100"
                   >
                     <Minus className="w-3 h-3" />
                   </button>
 
                   <span className="w-9 text-center text-xs font-bold">
-                    {item.qty}
+                    {item.unit.toUpperCase() === 'KG'
+                      ? item.qty.toFixed(3)
+                      : item.qty}
                   </span>
 
                   <button
                     type="button"
-                    onClick={() => updateCartQty(item.key, 1)}
+                    onClick={() =>
+                      updateCartQty(
+                        item.key,
+                        item.unit.toUpperCase() === 'KG' ? 0.001 : 1
+                      )
+                    }
                     className="w-6 h-6 rounded border border-slate-300 flex items-center justify-center text-slate-700 hover:bg-slate-100"
                   >
                     <Plus className="w-3 h-3" />
@@ -728,14 +1079,28 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
             />
 
             <div className="flex items-center rounded-lg border border-slate-300 bg-white px-2">
-              <span className="text-[11px] text-slate-500 mr-1">Disc ₹</span>
+              <span className="text-[11px] text-slate-500 mr-1">Disc %</span>
 
               <input
                 type="number"
                 min="0"
-                step="1"
+                max="100"
+                step="0.1"
                 value={billDiscountRupees}
-                onChange={(e) => setBillDiscountRupees(e.target.value)}
+                onChange={(e) => {
+                  const value = e.target.value;
+
+                  if (value === '') {
+                    setBillDiscountRupees('');
+                    return;
+                  }
+
+                  const percentage = Number(value);
+
+                  if (Number.isFinite(percentage) && percentage >= 0 && percentage <= 100) {
+                    setBillDiscountRupees(value);
+                  }
+                }}
                 className="w-full py-1.5 text-xs font-mono text-right focus:outline-none tabular-nums"
               />
             </div>
@@ -761,11 +1126,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                   setDigitalConfirmed(false);
                   setErrorBanner(null);
                 }}
-                className={`py-2.5 px-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${
-                  paymentMode === mode
-                    ? 'bg-slate-900 text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                }`}
+                className={`py-2.5 px-2 rounded-lg text-xs font-semibold border flex items-center justify-center gap-1.5 transition-colors ${paymentMode === mode
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                  }`}
               >
                 <Icon className="w-4 h-4" /> {label}
               </button>
@@ -779,6 +1143,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
               </label>
 
               <input
+                ref={cashReceivedInputRef}
                 type="number"
                 min="0"
                 step="0.01"
@@ -827,8 +1192,8 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                 {formatInrFromPaise(preview?.taxablePaise ?? 0)} +{' '}
                 {formatInrFromPaise(
                   (preview?.cgstPaise ?? 0) +
-                    (preview?.sgstPaise ?? 0) +
-                    (preview?.igstPaise ?? 0)
+                  (preview?.sgstPaise ?? 0) +
+                  (preview?.igstPaise ?? 0)
                 )}
               </span>
             </div>
@@ -871,8 +1236,22 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           setMrpModalProduct(null);
         }}
         onSelectBatch={(product, batch) => {
-          addBatchToCart(product, batch);
+          if (product.unit.toUpperCase() === 'KG') {
+            setWeightModalSelection({ product, batch });
+          } else {
+            addBatchToCart(product, batch);
+          }
+
           setMrpModalProduct(null);
+        }}
+      />
+      <WeightEntryModal
+        product={weightModalSelection?.product ?? null}
+        batch={weightModalSelection?.batch ?? null}
+        onClose={() => setWeightModalSelection(null)}
+        onAdd={(product, batch, qty) => {
+          addBatchToCart(product, batch, qty);
+          setWeightModalSelection(null);
         }}
       />
 

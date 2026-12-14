@@ -21,8 +21,14 @@ import {
 import { saveBatch } from './services/batchService';
 import { adjustStock } from './services/stockService';
 import { listSuppliers, saveSupplier } from './services/supplierService';
-import { createPurchase, getPurchaseById, listPurchases,updatePurchaseSupplierInvoiceNumber, } from './services/purchaseService';
+import { createPurchase, getPurchaseById, listPurchases, updatePurchaseSupplierInvoiceNumber, } from './services/purchaseService';
 import { cancelSale, createSale, getSaleById, listSales, previewSale } from './services/salesService';
+import {
+  listHeldBills,
+  saveHeldBill,
+  resumeHeldBill,
+  deleteHeldBill,
+} from './services/heldBillsService';
 import { generateUpiQr, verifyUpiPayment } from './services/paymentService';
 import { getDashboardSummary } from './services/dashboardService';
 import {
@@ -80,13 +86,13 @@ export function registerIpcHandlers(): void {
       assertSessionUnlocked();
       return toggleProductActive(id, isActive);
     })
-  );  ipcMain.handle(IPC.PRODUCTS_DELETE, (_e, id: number) =>
+  ); ipcMain.handle(IPC.PRODUCTS_DELETE, (_e, id: number) =>
     wrapIpc(() => {
       assertSessionUnlocked();
       return deleteProduct(id);
     })
   );
-  
+
 
   ipcMain.handle(IPC.BATCHES_SAVE, (_e, input) =>
     wrapIpc(() => {
@@ -115,27 +121,27 @@ export function registerIpcHandlers(): void {
     })
   );
   ipcMain.handle(IPC.SUPPLIER_PRODUCTS_LIST, (_e, supplierId: number) =>
-  wrapIpc(() => {
-    assertSessionUnlocked();
-    return listSupplierProducts(supplierId);
-  })
-);
-
-ipcMain.handle(IPC.SUPPLIER_PRODUCTS_ADD, (_e, input) =>
-  wrapIpc(() => {
-    assertSessionUnlocked();
-    return addSupplierProduct(input);
-  })
-);
-
-ipcMain.handle(
-  IPC.SUPPLIER_PRODUCTS_REMOVE,
-  (_e, supplierId: number, productId: number) =>
     wrapIpc(() => {
       assertSessionUnlocked();
-      return removeSupplierProduct(supplierId, productId);
+      return listSupplierProducts(supplierId);
     })
-);
+  );
+
+  ipcMain.handle(IPC.SUPPLIER_PRODUCTS_ADD, (_e, input) =>
+    wrapIpc(() => {
+      assertSessionUnlocked();
+      return addSupplierProduct(input);
+    })
+  );
+
+  ipcMain.handle(
+    IPC.SUPPLIER_PRODUCTS_REMOVE,
+    (_e, supplierId: number, productId: number) =>
+      wrapIpc(() => {
+        assertSessionUnlocked();
+        return removeSupplierProduct(supplierId, productId);
+      })
+  );
 
   ipcMain.handle(IPC.PURCHASES_LIST, (_e, limit?: number) =>
     wrapIpc(() => {
@@ -144,20 +150,20 @@ ipcMain.handle(
     })
   );
   ipcMain.handle(IPC.PURCHASES_GET, (_e, id: number) =>
-    
+
     wrapIpc(() => {
       assertSessionUnlocked();
       return getPurchaseById(id);
     })
   );
   ipcMain.handle(
-  IPC.PURCHASES_UPDATE_SUPPLIER_INVOICE_NUMBER,
-  (_e, purchaseId: number, invoiceNumber: string | null) =>
-    wrapIpc(() => {
-      assertSessionUnlocked();
-      return updatePurchaseSupplierInvoiceNumber(purchaseId, invoiceNumber);
-    })
-);
+    IPC.PURCHASES_UPDATE_SUPPLIER_INVOICE_NUMBER,
+    (_e, purchaseId: number, invoiceNumber: string | null) =>
+      wrapIpc(() => {
+        assertSessionUnlocked();
+        return updatePurchaseSupplierInvoiceNumber(purchaseId, invoiceNumber);
+      })
+  );
   ipcMain.handle(IPC.PURCHASES_CREATE, (_e, input) =>
     wrapIpc(() => {
       assertSessionUnlocked();
@@ -193,6 +199,34 @@ ipcMain.handle(
     wrapIpc(() => {
       assertSessionUnlocked();
       return cancelSale(id, reason);
+    })
+  );
+
+  ipcMain.handle(IPC.HELD_BILLS_LIST, () =>
+    wrapIpc(() => {
+      assertSessionUnlocked();
+      return listHeldBills();
+    })
+  );
+
+  ipcMain.handle(IPC.HELD_BILLS_SAVE, (_e, input) =>
+    wrapIpc(() => {
+      assertSessionUnlocked();
+      return saveHeldBill(input);
+    })
+  );
+
+  ipcMain.handle(IPC.HELD_BILLS_RESUME, (_e, id: number) =>
+    wrapIpc(() => {
+      assertSessionUnlocked();
+      return resumeHeldBill(id);
+    })
+  );
+
+  ipcMain.handle(IPC.HELD_BILLS_DELETE, (_e, id: number) =>
+    wrapIpc(() => {
+      assertSessionUnlocked();
+      return deleteHeldBill(id);
     })
   );
 
@@ -290,7 +324,7 @@ ipcMain.handle(
       return printReceipt80mm(saleId, Boolean(savePdf));
     })
   );
-    ipcMain.handle(IPC.LOGS_EXPORT, () =>
+  ipcMain.handle(IPC.LOGS_EXPORT, () =>
     wrapIpc(async () => {
       const files = getLogFiles();
 

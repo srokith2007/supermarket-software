@@ -244,6 +244,22 @@ export interface SalesListFilter {
   limit?: number;
 }
 
+export interface HeldBillInput {
+  items: CartLineInput[];
+  billDiscountPaise: number;
+  billDiscountPercent: number;
+  customerName: string;
+  customerPhone: string;
+  paymentMode: PaymentMode;
+  cashAmountPaise: number;
+}
+
+export interface HeldBillRecord extends HeldBillInput {
+  id: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface StockAdjustmentInput {
   productId: number;
   batchId: number;
@@ -317,12 +333,12 @@ export interface AppApi {
   };
 
   products: {
-  list: (search?: string) => Promise<ApiResult<Product[]>>;
-  lookup: (code: string) => Promise<ApiResult<Product[]>>;
-  save: (input: ProductInput) => Promise<ApiResult<Product>>;
-  toggleActive: (id: number, isActive: boolean) => Promise<ApiResult<{ updated: boolean }>>;
-  delete: (id: number) => Promise<ApiResult<{ deleted: boolean; archived: boolean }>>;
-};
+    list: (search?: string) => Promise<ApiResult<Product[]>>;
+    lookup: (code: string) => Promise<ApiResult<Product[]>>;
+    save: (input: ProductInput) => Promise<ApiResult<Product>>;
+    toggleActive: (id: number, isActive: boolean) => Promise<ApiResult<{ updated: boolean }>>;
+    delete: (id: number) => Promise<ApiResult<{ deleted: boolean; archived: boolean }>>;
+  };
 
   batches: {
     save: (input: {
@@ -337,27 +353,27 @@ export interface AppApi {
     }) => Promise<ApiResult<ProductBatch>>;
   };
 
-    stock: {
+  stock: {
     adjust: (input: StockAdjustmentInput) =>
       Promise<ApiResult<{ batch: ProductBatch; totalStock: number }>>;
   };
 
   suppliers: {
-  list: (search?: string) => Promise<ApiResult<Supplier[]>>;
-  save: (input: SupplierInput) => Promise<ApiResult<Supplier>>;
-  listProducts: (supplierId: number) => Promise<ApiResult<SupplierProduct[]>>;
-  addProduct: (input: {
-    supplierId: number;
-    productId: number;
-    purchaseRatePaise?: number | null;
-    supplierProductCode?: string | null;
-  }) => Promise<ApiResult<SupplierProduct>>;
-  removeProduct: (
-    supplierId: number,
-    productId: number
-  ) => Promise<ApiResult<{ removed: boolean }>>;
-};
-    purchases: {
+    list: (search?: string) => Promise<ApiResult<Supplier[]>>;
+    save: (input: SupplierInput) => Promise<ApiResult<Supplier>>;
+    listProducts: (supplierId: number) => Promise<ApiResult<SupplierProduct[]>>;
+    addProduct: (input: {
+      supplierId: number;
+      productId: number;
+      purchaseRatePaise?: number | null;
+      supplierProductCode?: string | null;
+    }) => Promise<ApiResult<SupplierProduct>>;
+    removeProduct: (
+      supplierId: number,
+      productId: number
+    ) => Promise<ApiResult<{ removed: boolean }>>;
+  };
+  purchases: {
     list: (limit?: number) => Promise<ApiResult<PurchaseRecord[]>>;
     getById: (id: number) => Promise<ApiResult<PurchaseRecord>>;
     create: (input: {
@@ -368,9 +384,9 @@ export interface AppApi {
       lines: PurchaseLineInput[];
     }) => Promise<ApiResult<PurchaseRecord>>;
     updateSupplierInvoiceNumber: (
-  purchaseId: number,
-  invoiceNumber: string | null
-) => Promise<ApiResult<PurchaseRecord>>;
+      purchaseId: number,
+      invoiceNumber: string | null
+    ) => Promise<ApiResult<PurchaseRecord>>;
   };
 
   sales: {
@@ -385,6 +401,13 @@ export interface AppApi {
     cancel: (id: number, reason: string) => Promise<ApiResult<SaleRecord>>;
   };
 
+    heldBills: {
+    list: () => Promise<ApiResult<HeldBillRecord[]>>;
+    save: (input: HeldBillInput) => Promise<ApiResult<HeldBillRecord>>;
+    resume: (id: number) => Promise<ApiResult<HeldBillRecord>>;
+    delete: (id: number) => Promise<ApiResult<{ deleted: boolean }>>;
+  };
+
   payment: {
     generateUpiQr: (amountPaise: number, note: string) => Promise<ApiResult<{ uri: string; dataUrl: string }>>;
     verifyUpi: (saleId: number, status: 'PAID' | 'FAILED', txnRef?: string | null) => Promise<ApiResult<SaleRecord>>;
@@ -395,12 +418,12 @@ export interface AppApi {
   };
 
   backup: {
-  create: () => Promise<ApiResult<BackupInfo>>;
-  list: () => Promise<ApiResult<BackupInfo[]>>;
-  restore: (fileName: string) => Promise<ApiResult<{ restored: boolean; safetyBackup: string }>>;
-  download: () => Promise<ApiResult<{ cancelled: boolean; downloaded?: boolean; filePath?: string }>>;
-  restoreFromFile: () => Promise<ApiResult<{ restored: boolean; safetyBackup: string; cancelled?: boolean }>>;
-};
+    create: () => Promise<ApiResult<BackupInfo>>;
+    list: () => Promise<ApiResult<BackupInfo[]>>;
+    restore: (fileName: string) => Promise<ApiResult<{ restored: boolean; safetyBackup: string }>>;
+    download: () => Promise<ApiResult<{ cancelled: boolean; downloaded?: boolean; filePath?: string }>>;
+    restoreFromFile: () => Promise<ApiResult<{ restored: boolean; safetyBackup: string; cancelled?: boolean }>>;
+  };
 
   print: {
     receipt80mm: (saleId: number, savePdf?: boolean) => Promise<ApiResult<PrintReceiptResult>>;
