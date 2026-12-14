@@ -7,7 +7,17 @@ import { Receipt80mm } from '../components/Receipt80mm';
 import { PrintActions } from '../components/PrintActions';
 import { formatInrFromPaise } from '../../../electron/services/money';
 import type { SaleRecord, StoreSettings } from '@shared/types';
-
+function formatSaleDateTime(isoDate: string): string {
+  return new Date(isoDate).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
 interface SalesHistoryProps {
   settings: StoreSettings;
 }
@@ -152,7 +162,7 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
                 </td>
 
                 <td className="py-2.5 px-3 text-slate-500">
-                  {s.createdAt.slice(0, 16).replace('T', ' ')}
+                  {formatSaleDateTime(s.createdAt)}
                 </td>
 
                 <td className="py-2.5 px-3">

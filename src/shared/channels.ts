@@ -35,6 +35,11 @@ export const IPC = {
   SALES_GET: 'sales:get',
   SALES_CANCEL: 'sales:cancel',
 
+  HELD_BILLS_LIST: 'heldBills:list',
+  HELD_BILLS_SAVE: 'heldBills:save',
+  HELD_BILLS_RESUME: 'heldBills:resume',
+  HELD_BILLS_DELETE: 'heldBills:delete',
+
   PAYMENT_UPI_QR: 'payment:upiQr',
   PAYMENT_VERIFY_UPI: 'payment:verifyUpi',
 

@@ -1,3 +1,4 @@
+
 import React from 'react';
 import type { SaleRecord, StoreSettings } from '@shared/types';
 import { formatInrFromPaise } from '../../../electron/services/money';
@@ -30,7 +31,17 @@ export const Receipt80mm: React.FC<Receipt80mmProps> = ({ sale, settings }) => {
         <span>
           Inv: <strong>{sale.invoiceNumber}</strong>
         </span>
-        <span>{sale.createdAt.slice(0, 16).replace('T', ' ')}</span>
+        <span>
+          {new Date(sale.createdAt).toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          })}
+        </span>
       </div>
       {sale.customerName && (
         <div className="text-[10px] mt-0.5">Customer: {sale.customerName}</div>

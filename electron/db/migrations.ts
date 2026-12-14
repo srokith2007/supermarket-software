@@ -170,6 +170,28 @@ export function runMigrations(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_purchases_date ON purchases(invoice_date);
   `);
 
+    const heldBillsMigration = db.prepare(
+    'SELECT version FROM schema_migrations WHERE version = 4'
+  ).get();
+
+  if (!heldBillsMigration) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS held_bills (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        bill_data TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_held_bills_created
+      ON held_bills(created_at);
+    `);
+
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(4, 'held_bills', new Date().toISOString());
+  }
+
   
   const existing = db.prepare('SELECT version FROM schema_migrations WHERE version = 1').get();
   if (!existing) {
@@ -228,3 +250,5 @@ export function runMigrations(db: Database.Database): void {
     ).run(3, 'supplier_invoice_number', new Date().toISOString());
   }
 }
+
+

@@ -14,18 +14,24 @@ function escapeHtml(str: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 }
-
+function formatReceiptDateTime(isoDate: string): string {
+  return new Date(isoDate).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
 export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings): string {
   const rowsHtml = sale.lines
     .map(
       (l) => `
-      <tr>
-        <td colspan="4" class="item-name">${escapeHtml(l.productName)} <span class="batch">(${escapeHtml(l.batchCode)})</span></td>
-      </tr>
-      <tr class="item-meta">
-        <td>${l.qty} ${escapeHtml(l.unit)}</td>
-        <td>@ ${formatInrFromPaise(l.unitPricePaise)}</td>
-        <td>GST ${l.gstRatePercent}%</td>
+      <tr class="item-row">
+        <td>${escapeHtml(l.productName)}</td>
+        <td class="num">${l.qty} ${escapeHtml(l.unit)}</td>
         <td class="num">${formatInrFromPaise(l.lineTotalPaise)}</td>
       </tr>
     `
@@ -56,13 +62,26 @@ export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings):
     .bold { font-weight: 700; }
     .hr { border-top: 1px dashed #334155; margin: 6px 0; }
     table { width: 100%; border-collapse: collapse; }
-    .item-name { font-weight: 700; padding-top: 4px; }
-    .batch { font-weight: 400; font-size: 10px; color: #475569; }
-    .item-meta td { font-size: 10px; padding-bottom: 3px; border-bottom: 1px dotted #e2e8f0; }
     .num { text-align: right; font-variant-numeric: tabular-nums; }
     .tot-row { display: flex; justify-content: space-between; margin: 2px 0; }
     .grand { font-size: 14px; font-weight: 700; border-top: 1px solid #0f172a; border-bottom: 1px solid #0f172a; padding: 4px 0; margin: 4px 0; }
     .status-badge { display: inline-block; padding: 2px 6px; border: 1px solid #0f172a; font-weight: 700; margin-top: 4px; }
+    .item-heading {
+  text-align: left;
+  font-size: 10px;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed #334155;
+}
+
+.item-row td {
+  font-size: 11px;
+  padding: 5px 0;
+  border-bottom: 1px dotted #e2e8f0;
+}
+
+.item-row td:first-child {
+  font-weight: 700;
+}
   </style>
 </head>
 <body>
@@ -75,11 +94,18 @@ export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings):
     ${sale.status === 'CANCELLED' ? `<div class="status-badge">CANCELLED BILL</div>` : ''}
   </div>
   <div class="hr"></div>
-  <div class="tot-row"><span>Inv: <b>${escapeHtml(sale.invoiceNumber)}</b></span><span>${escapeHtml(sale.createdAt.slice(0, 16).replace('T', ' '))}</span></div>
+  <div class="tot-row"><span>Inv: <b>${escapeHtml(sale.invoiceNumber)}</b></span><span>${escapeHtml(formatReceiptDateTime(sale.createdAt))}</span></div>
   ${sale.customerName ? `<div>Customer: ${escapeHtml(sale.customerName)}</div>` : ''}
   <div class="hr"></div>
   <table>
-    <tbody>${rowsHtml}</tbody>
+  <thead>
+    <tr>
+      <th class="item-heading">ITEM</th>
+      <th class="num item-heading">QTY</th>
+      <th class="num item-heading">AMOUNT</th>
+    </tr>
+  </thead>
+  <tbody>${rowsHtml}</tbody>
   </table>
   <div class="hr"></div>
   <div class="tot-row"><span>Subtotal</span><span>${formatInrFromPaise(sale.subtotalPaise)}</span></div>
@@ -88,9 +114,6 @@ export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings):
   ${taxSummaryHtml}
   ${sale.roundOffPaise !== 0 ? `<div class="tot-row"><span>Round Off</span><span>${formatInrFromPaise(sale.roundOffPaise)}</span></div>` : ''}
   <div class="tot-row grand"><span>GRAND TOTAL</span><span>${formatInrFromPaise(sale.grandTotalPaise)}</span></div>
-  <div class="tot-row"><span>Mode: ${escapeHtml(sale.paymentMode)}</span><span>UPI: ${escapeHtml(sale.upiStatus)}</span></div>
-  ${sale.cashAmountPaise > 0 ? `<div class="tot-row"><span>Cash</span><span>${formatInrFromPaise(sale.cashAmountPaise)}</span></div>` : ''}
-  ${sale.upiAmountPaise > 0 ? `<div class="tot-row"><span>UPI</span><span>${formatInrFromPaise(sale.upiAmountPaise)}</span></div>` : ''}
   <div class="hr"></div>
   <div class="center" style="font-size: 10px;">Thank you for shopping with us!</div>
 </body>
