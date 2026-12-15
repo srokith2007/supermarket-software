@@ -136,24 +136,6 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
     }
   };
 
-  const handleSetPin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setStatus(null);
-
-    try {
-      unwrap(await api.session.setPin(currentPin || null, newPin));
-      setCurrentPin('');
-      setNewPin('');
-
-      const refreshedSettings = unwrap(await api.settings.get());
-      onSettingsUpdated(refreshedSettings);
-      setStatus('Counter PIN updated and enabled.');
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
   const handleExportLogs = async () => {
     setError(null);
     setStatus(null);
@@ -350,54 +332,6 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
         </form>
 
         <div className="space-y-5">
-          {/* PIN Security */}
-          <form
-            onSubmit={handleSetPin}
-            className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3 text-xs"
-          >
-            <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
-              <Shield className="w-4 h-4 text-emerald-700" />
-              Counter Security PIN
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block font-medium mb-1">
-                  Current PIN (if set)
-                </label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  value={currentPin}
-                  onChange={(e) => setCurrentPin(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium mb-1">
-                  New PIN (4–8 digits)
-                </label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white font-semibold"
-              >
-                Save PIN
-              </button>
-            </div>
-          </form>
-
           {/* SQLite Backups */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3 text-xs">
             <div className="flex items-center justify-between">

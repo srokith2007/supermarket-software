@@ -1,5 +1,6 @@
 
 import { getDb } from '../db/connection';
+import { actor } from './auth/actor';
 
 export function writeAuditLog(
   action: string,
@@ -15,14 +16,16 @@ export function writeAuditLog(
       entity,
       entity_id,
       meta_json,
-      created_at
+      created_at,
+      user_id
     )
-    VALUES (?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?)
   `).run(
     action,
     entity,
     entityId !== undefined && entityId !== null ? String(entityId) : null,
     meta ? JSON.stringify(meta) : null,
-    new Date().toISOString()
+    new Date().toISOString(),
+    actor.id
   );
 }

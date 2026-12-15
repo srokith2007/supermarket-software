@@ -4,12 +4,18 @@ import { IPC } from '../src/shared/channels';
 import type { AppApi } from '../src/shared/types';
 
 const api: AppApi = {
-  session: {
-    status: () => ipcRenderer.invoke(IPC.SESSION_STATUS),
-    unlock: (pin) => ipcRenderer.invoke(IPC.SESSION_UNLOCK, pin),
-    lock: () => ipcRenderer.invoke(IPC.SESSION_LOCK),
-    setPin: (currentPin, newPin) =>
-      ipcRenderer.invoke(IPC.SESSION_SET_PIN, currentPin, newPin),
+  auth: {
+    status: () => ipcRenderer.invoke(IPC.AUTH_STATUS),
+    setupOwner: (input) => ipcRenderer.invoke(IPC.AUTH_SETUP, input),
+    login: (email, password) => ipcRenderer.invoke(IPC.AUTH_LOGIN, email, password),
+    logout: () => ipcRenderer.invoke(IPC.AUTH_LOGOUT),
+    recover: (email, code, password) => ipcRenderer.invoke(IPC.AUTH_RECOVER, email, code, password),
+  },
+
+  employees: {
+    list: () => ipcRenderer.invoke(IPC.EMPLOYEES_LIST),
+    create: (input) => ipcRenderer.invoke(IPC.EMPLOYEES_CREATE, input),
+    update: (id, patch) => ipcRenderer.invoke(IPC.EMPLOYEES_UPDATE, id, patch),
   },
 
   settings: {

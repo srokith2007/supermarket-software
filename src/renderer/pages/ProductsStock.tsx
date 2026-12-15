@@ -26,6 +26,16 @@ const [editTaxInclusive, setEditTaxInclusive] = useState(true);
 const [editHsnCode, setEditHsnCode] = useState('1905');
 const [editReorderLevel, setEditReorderLevel] = useState('10');
 const [savingEdit, setSavingEdit] = useState(false);
+const [editBatches, setEditBatches] = useState<
+  Array<{
+    id: number;
+    batchCode: string;
+    mrp: string;
+    purchaseRate: string;
+    sellingPrice: string;
+    expiryDate: string;
+  }>
+>([]);
   // Add Product modal
   const [showAddProduct, setShowAddProduct] = useState(false);
   const [sku, setSku] = useState('');
@@ -156,7 +166,18 @@ const openEditModal = (p: Product) => {
   setEditTaxInclusive(p.taxInclusive);
   setEditHsnCode(p.hsnCode);
   setEditReorderLevel(String(p.reorderLevel));
+    setEditBatches(
+    p.batches.map((b) => ({
+      id: b.id,
+      batchCode: b.batchCode,
+      mrp: (b.mrpPaise / 100).toFixed(2),
+      purchaseRate: (b.purchaseRatePaise / 100).toFixed(2),
+      sellingPrice: (b.sellingPricePaise / 100).toFixed(2),
+      expiryDate: b.expiryDate || '',
+    }))
+  );
 };
+
 
 const handleEditProduct = async (e: React.FormEvent) => {
   e.preventDefault();
@@ -167,6 +188,39 @@ const handleEditProduct = async (e: React.FormEvent) => {
   setMsg(null);
 
   try {
+    const batchUpdates = editBatches.map((batch) => {
+      const mrp = Number(batch.mrp);
+      const purchaseRate = Number(batch.purchaseRate);
+      const sellingPrice = Number(batch.sellingPrice);
+
+      if (
+        !batch.batchCode.trim() ||
+        !Number.isFinite(mrp) || mrp < 0 ||
+        !Number.isFinite(purchaseRate) || purchaseRate < 0 ||
+        !Number.isFinite(sellingPrice) || sellingPrice < 0
+      ) {
+        throw new Error(`Invalid pricing details for batch ${batch.batchCode}.`);
+      }
+
+      const originalBatch = editTarget.batches.find(
+        (b) => b.id === batch.id
+      );
+
+      if (!originalBatch) {
+        throw new Error('Batch not found. Please reopen Edit Product.');
+      }
+
+      return {
+        id: batch.id,
+        batchCode: batch.batchCode.trim(),
+        mrpPaise: Math.round(mrp * 100),
+        purchaseRatePaise: Math.round(purchaseRate * 100),
+        sellingPricePaise: Math.round(sellingPrice * 100),
+        expiryDate: batch.expiryDate || null,
+        isActive: originalBatch.isActive,
+      };
+    });
+
     unwrap(
       await api.products.save({
         id: editTarget.id,
@@ -180,6 +234,7 @@ const handleEditProduct = async (e: React.FormEvent) => {
         taxInclusive: editTaxInclusive,
         hsnCode: editHsnCode,
         reorderLevel: Number(editReorderLevel),
+        batchUpdates,
       })
     );
 
@@ -192,6 +247,7 @@ const handleEditProduct = async (e: React.FormEvent) => {
     setSavingEdit(false);
   }
 };
+
 
 const handleDeleteProduct = async (p: Product) => {
   const confirmed = window.confirm(
@@ -709,6 +765,87 @@ const handleDeleteProduct = async (p: Product) => {
         />
       </div>
     </div>
+    {/* Batch Pricing */}
+<div className="border rounded-lg p-3 space-y-3">
+  <h3 className="font-semibold text-sm">Batch Pricing</h3>
+
+  {editBatches.length === 0 ? (
+    <p className="text-sm text-gray-500">
+      No batches available for this product.
+    </p>
+  ) : (
+    editBatches.map((batch, index) => (
+      <div key={batch.id} className="border rounded-lg p-3 space-y-2">
+        <p className="font-medium text-sm">
+          {batch.batchCode || `Batch ${index + 1}`}
+        </p>
+
+        <div className="grid grid-cols-3 gap-2">
+          <div>
+            <label className="text-xs">MRP (₹)</label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={batch.mrp}
+              onChange={(e) =>
+                setEditBatches((prev) =>
+                  prev.map((b) =>
+                    b.id === batch.id ? { ...b, mrp: e.target.value } : b
+                  )
+                )
+              }
+              className="w-full border rounded px-2 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs">Purchase (₹)</label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={batch.purchaseRate}
+              onChange={(e) =>
+                setEditBatches((prev) =>
+                  prev.map((b) =>
+                    b.id === batch.id ? { ...b, purchaseRate: e.target.value } : b
+                  )
+                )
+              }
+              className="w-full border rounded px-2 py-2 text-sm"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs">Selling (₹)</label>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={batch.sellingPrice}
+              onChange={(e) =>
+                setEditBatches((prev) =>
+                  prev.map((b) =>
+                    b.id === batch.id ? { ...b, sellingPrice: e.target.value } : b
+                  )
+                )
+              }
+              className="w-full border rounded px-2 py-2 text-sm"
+            />
+          </div>
+        </div>
+        {Number(batch.purchaseRate) > Number(batch.sellingPrice) &&
+ Number.isFinite(Number(batch.purchaseRate)) &&
+ Number.isFinite(Number(batch.sellingPrice)) && (
+  <p className="text-sm text-amber-600">
+    Warning: Purchase rate is higher than selling price. You may incur a loss.
+  </p>
+)}
+      </div>
+    ))
+  )}
+</div>
 
     <label className="flex items-center gap-2 text-sm">
       <input

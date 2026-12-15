@@ -26,6 +26,12 @@ export function getStoreSettings(): StoreSettings {
   };
 }
 
+// pinHash and pinEnabled are deliberately absent: only the PIN functions may change them.
+const EDITABLE_KEYS = [
+  'storeName', 'addressLine1', 'addressLine2', 'cityStatePin', 'gstin', 'stateCode',
+  'phone', 'upiId', 'upiPayeeName', 'invoicePrefix', 'purchasePrefix', 'lowStockThreshold',
+] as const;
+
 export function updateStoreSettings(patch: Partial<StoreSettings>): StoreSettings {
   const current = getStoreSettings();
   const next: StoreSettings = { ...current, ...patch };
@@ -40,8 +46,8 @@ export function updateStoreSettings(patch: Partial<StoreSettings>): StoreSetting
   const db = getDb();
   const upsert = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
   const tx = db.transaction(() => {
-    for (const [key, val] of Object.entries(next)) {
-      upsert.run(key, String(val));
+    for (const key of EDITABLE_KEYS) {
+      upsert.run(key, String(next[key]));
     }
     if (patch.invoicePrefix) {
       db.prepare("UPDATE sequences SET prefix = ? WHERE doc_type = 'SALE'").run(patch.invoicePrefix);

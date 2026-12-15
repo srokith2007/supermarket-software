@@ -77,6 +77,12 @@ function validateDatabase(filePath: string): void {
         'This backup is damaged or is not a valid SQLite database.'
       );
     }
+    const tables = probe.prepare(
+      "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name IN ('products', 'sales', 'settings')"
+    ).get() as { c: number };
+    if (tables.c !== 3) {
+      throw new AppError('INVALID_BACKUP', 'This file is not a supermarket POS backup.');
+    }
   } finally {
     probe.close();
   }
@@ -209,6 +215,9 @@ export async function restoreBackupFile(
   try {
     // Create the safety copy before touching the current database.
     safetyName = await createSafetyBackup();
+// Accounts stay as they are now; a backup must not bring back old passwords or remove users.
+const users = getDb().prepare('SELECT * FROM users').all() as Array<Record<string, unknown>>;
+const codes = getDb().prepare('SELECT * FROM recovery_codes').all() as Array<Record<string, unknown>>;
 restoreStarted = true;
 
 closeDb();
@@ -222,6 +231,17 @@ closeDb();
 
     const reopened = getDb();
     runMigrations(reopened);
+    reopened.transaction(() => {
+      reopened.exec('DELETE FROM recovery_codes; DELETE FROM users');
+      for (const [table, rows] of [['users', users], ['recovery_codes', codes]] as const) {
+        for (const row of rows) {
+          const cols = Object.keys(row);
+          reopened.prepare(
+            `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`
+          ).run(...Object.values(row));
+        }
+      }
+    })();
 
     writeAuditLog('BACKUP_RESTORED', 'BACKUP', path.basename(sourcePath), {
       safetyBackup: safetyName,

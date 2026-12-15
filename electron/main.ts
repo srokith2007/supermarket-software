@@ -1,5 +1,5 @@
 
-import { app, BrowserWindow, session, dialog } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
 import path from 'path';
 import { closeDb, getDb } from './db/connection';
 import { runMigrations } from './db/migrations';
@@ -34,24 +34,10 @@ function createMainWindow(): void {
     },
   });
 
-  mainWindow.webContents.on('did-finish-load', () => {
-    const csp = [
-      "default-src 'self'",
-      "script-src 'self'",
-      "style-src 'self' 'unsafe-inline'",
-      "img-src 'self' data:",
-      "font-src 'self' data:",
-      "connect-src 'self'",
-    ].join('; ');
-
-    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-      callback({
-        responseHeaders: {
-          ...details.responseHeaders,
-          'Content-Security-Policy': [csp],
-        },
-      });
-    });
+  // The app never needs to open new windows or navigate away from its own page.
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (url !== mainWindow?.webContents.getURL()) event.preventDefault();
   });
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {

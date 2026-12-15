@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ShoppingBag,
   LayoutDashboard,
@@ -10,17 +10,18 @@ import {
   Lock,
 } from 'lucide-react';
 import { api, unwrap } from './api';
-import { PinLock } from './components/PinLock';
+import { AuthScreen } from './components/AuthScreen';
+import { Employees } from './pages/Employees';
 import { PosBilling } from './pages/PosBilling';
 import { Dashboard } from './pages/Dashboard';
 import { ProductsStock } from './pages/ProductsStock';
 import { Purchases } from './pages/Purchases';
 import { SalesHistory } from './pages/SalesHistory';
 import { SettingsBackup } from './pages/SettingsBackup';
-import type { StoreSettings } from '@shared/types';
+import type { AuthStatus, AuthUser, StoreSettings } from '@shared/types';
 import { Suppliers } from './pages/Suppliers';
 
-type RouteKey = 'pos' | 'dashboard' | 'products' | 'suppliers' | 'purchases' | 'sales' | 'settings';
+type RouteKey = 'pos' | 'dashboard' | 'products' | 'suppliers' | 'purchases' | 'sales' | 'employees' | 'settings';
 
 const DEFAULT_SETTINGS: StoreSettings = {
   storeName: 'Annai Super Mart',
@@ -38,70 +39,65 @@ const DEFAULT_SETTINGS: StoreSettings = {
   pinEnabled: false,
 };
 
+
 export function App() {
   const [route, setRoute] = useState<RouteKey>('pos');
-  const [unlocked, setUnlocked] = useState<boolean>(true);
+  const [status, setStatus] = useState<AuthStatus | null>(null);
+  // Stays mounted while locked, so the same user gets their cart back.
+  const [shown, setShown] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
-  const [booted, setBooted] = useState<boolean>(false);
+  const shell = useRef<HTMLDivElement>(null);
+  const shownId = useRef<number | null>(null);
+  const locked = !status?.user;
 
-  const bootstrapSessionAndSettings = async () => {
-    try {
-      const [sess, st] = await Promise.all([api.session.status(), api.settings.get()]);
-      const sessionData = unwrap(sess);
-      const settingsData = unwrap(st);
-      setUnlocked(!sessionData.pinRequired || sessionData.unlocked);
-      setSettings(settingsData);
-    } catch {
-      setUnlocked(true);
-    } finally {
-      setBooted(true);
+  const refresh = async () => {
+    const next = unwrap(await api.auth.status());
+    if (next.user) {
+      if (next.user.id !== shownId.current) {
+        shownId.current = next.user.id;
+        setRoute('pos');
+        setSettings(unwrap(await api.settings.get()));
+      }
+      setShown(next.user);
     }
+    setStatus(next);
   };
 
   useEffect(() => {
-    bootstrapSessionAndSettings();
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 15000);
+    return () => window.clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    shell.current?.toggleAttribute('inert', locked);
+  }, [locked, shown]);
+
   const handleLock = async () => {
-    try {
-      unwrap(await api.session.lock());
-      await bootstrapSessionAndSettings();
-    } catch {
-      // ignore
-    }
+    await api.auth.logout();
+    await refresh();
   };
 
-  if (!booted) {
-    return (
-      <div className="h-screen w-screen flex items-center justify-center bg-slate-900 text-slate-300 text-sm">
-        Loading {DEFAULT_SETTINGS.storeName}...
-      </div>
-    );
-  }
+  if (!status) return <div className="h-screen bg-slate-900" />;
 
-  if (!unlocked) {
-    return (
-      <PinLock
-        storeName={settings.storeName}
-        onUnlocked={() => {
-          bootstrapSessionAndSettings();
-        }}
-      />
-    );
-  }
-
-  const navItems: Array<{ key: RouteKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const navItems = [
     { key: 'pos', label: 'Billing', icon: ShoppingBag },
     { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { key: 'products', label: 'Inventory', icon: Package },
     { key: 'suppliers', label: 'Suppliers', icon: Users },
     { key: 'purchases', label: 'Purchases', icon: Truck },
     { key: 'sales', label: 'Sales', icon: History },
+    { key: 'employees', label: 'Staff', icon: Users },
     { key: 'settings', label: 'Settings', icon: Settings },
-  ];
+  ].filter((item) => shown?.role === 'OWNER' || item.key === 'pos') as Array<{
+    key: RouteKey; label: string; icon: React.ComponentType<{ className?: string }>;
+  }>;
 
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-slate-50 text-slate-900">
+    <>
+    {locked && <AuthScreen status={status} onDone={refresh} />}
+    {shown && (
+    <div key={shown.id} ref={shell} className="h-screen w-screen flex overflow-hidden bg-slate-50 text-slate-900">
       {/* 72px Left Navigation Rail */}
       <aside className="w-[72px] shrink-0 bg-slate-900 text-slate-300 flex flex-col items-center justify-between py-3 select-none">
         <div className="flex flex-col items-center gap-2 w-full px-1.5">
@@ -132,11 +128,11 @@ export function App() {
         <button
           type="button"
           onClick={handleLock}
-          title="Lock Counter"
+          title={`Sign out ${shown.name}`}
           className="w-12 py-2 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
         >
           <Lock className="w-4 h-4" />
-          <span>Lock</span>
+          <span>Sign out</span>
         </button>
       </aside>
 
@@ -148,6 +144,7 @@ export function App() {
   {route === 'suppliers' && <Suppliers />}
   {route === 'purchases' && <Purchases />}
   {route === 'sales' && <SalesHistory settings={settings} />}
+  {route === 'employees' && <Employees />}
   {route === 'settings' && (
           <SettingsBackup
             settings={settings}
@@ -157,6 +154,8 @@ export function App() {
         )}
       </main>
     </div>
+    )}
+    </>
   );
 }
 

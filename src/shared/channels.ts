@@ -1,9 +1,13 @@
 
 export const IPC = {
-  SESSION_STATUS: 'session:status',
-  SESSION_UNLOCK: 'session:unlock',
-  SESSION_LOCK: 'session:lock',
-  SESSION_SET_PIN: 'session:setPin',
+  AUTH_STATUS: 'auth:status',
+  AUTH_SETUP: 'auth:setup',
+  AUTH_LOGIN: 'auth:login',
+  AUTH_LOGOUT: 'auth:logout',
+  AUTH_RECOVER: 'auth:recover',
+  EMPLOYEES_LIST: 'employees:list',
+  EMPLOYEES_CREATE: 'employees:create',
+  EMPLOYEES_UPDATE: 'employees:update',
 
   SETTINGS_GET: 'settings:get',
   SETTINGS_UPDATE: 'settings:update',

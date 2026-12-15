@@ -70,63 +70,68 @@ export function lookupProductsByCode(code: string): Product[] {
   return listProducts(clean).filter((p) => p.isActive);
 }
 
+
 export function saveProduct(input: ProductInput): Product {
- 
-const db = getDb();
+  const db = getDb();
 
-const name = requireNonEmptyString(input.name, 'Product name');
-const category = requireNonEmptyString(input.category || 'General', 'Category');
-const unit = validateUnit(input.unit);
-const gstRate = validateGstRate(input.gstRatePercent);
-const hsnCode = requireNonEmptyString(input.hsnCode || '1905', 'HSN code');
-const reorderLevel = Math.max(0, Number(input.reorderLevel ?? 10));
-const barcode = input.barcode?.trim() ? input.barcode.trim() : null;
-const shortCode = input.shortCode?.trim() ? input.shortCode.trim() : null;
+  const name = requireNonEmptyString(input.name, 'Product name');
+  const category = requireNonEmptyString(input.category || 'General', 'Category');
+  const unit = validateUnit(input.unit);
+  const gstRate = validateGstRate(input.gstRatePercent);
+  const hsnCode = requireNonEmptyString(input.hsnCode || '1905', 'HSN code');
+  const reorderLevel = Math.max(0, Number(input.reorderLevel ?? 10));
+  const barcode = input.barcode?.trim() ? input.barcode.trim() : null;
+  const shortCode = input.shortCode?.trim() ? input.shortCode.trim() : null;
 
-// Generate a unique SKU if the user leaves it blank.
-let sku = input.sku?.trim().toUpperCase() || '';
-
-if (!sku && input.id) {
-  const existing = db.prepare(
-    'SELECT sku FROM products WHERE id = ?'
-  ).get(input.id) as { sku: string } | undefined;
-
-  if (!existing) {
-    throw new AppError('NOT_FOUND', 'Product not found.');
+  if (input.batchUpdates?.length && !input.id) {
+    throw new AppError('VALIDATION_ERROR', 'Batch updates require an existing product.');
   }
 
-  sku = existing.sku;
-}
+  let sku = input.sku?.trim().toUpperCase() || '';
 
-if (!sku) {
-  let attempts = 0;
-
-  do {
-    sku = `SKU-${Date.now().toString(36).toUpperCase()}-${Math.random()
-      .toString(36)
-      .slice(2, 6)
-      .toUpperCase()}`;
-
+  if (!sku && input.id) {
     const existing = db.prepare(
-      'SELECT id FROM products WHERE sku = ?'
-    ).get(sku);
+      'SELECT sku FROM products WHERE id = ?'
+    ).get(input.id) as { sku: string } | undefined;
 
-    attempts++;
-
-    if (attempts > 10) {
-      throw new AppError('VALIDATION_ERROR', 'Could not generate a unique SKU.');
+    if (!existing) {
+      throw new AppError('NOT_FOUND', 'Product not found.');
     }
-  } while (db.prepare('SELECT id FROM products WHERE sku = ?').get(sku));
-}
+
+    sku = existing.sku;
+  }
+
+  if (!sku) {
+    let attempts = 0;
+
+    do {
+      sku = `SKU-${Date.now().toString(36).toUpperCase()}-${Math.random()
+        .toString(36)
+        .slice(2, 6)
+        .toUpperCase()}`;
+
+      attempts++;
+
+      if (attempts > 10) {
+        throw new AppError('VALIDATION_ERROR', 'Could not generate a unique SKU.');
+      }
+    } while (db.prepare('SELECT id FROM products WHERE sku = ?').get(sku));
+  }
 
   const now = new Date().toISOString();
-
   let productId: number;
+
   const tx = db.transaction(() => {
     if (input.id) {
       productId = requirePositiveId(input.id, 'productId');
-      const existing = db.prepare('SELECT id FROM products WHERE id = ?').get(productId);
-      if (!existing) throw new AppError('NOT_FOUND', 'Product not found.');
+
+      const existing = db.prepare(
+        'SELECT id FROM products WHERE id = ?'
+      ).get(productId);
+
+      if (!existing) {
+        throw new AppError('NOT_FOUND', 'Product not found.');
+      }
 
       db.prepare(`
         UPDATE products
@@ -147,10 +152,77 @@ if (!sku) {
         now,
         productId
       );
+
       writeAuditLog('PRODUCT_UPDATED', 'PRODUCT', productId, { sku, name });
+
+      const updatedBatchIds = new Set<number>();
+
+      for (const batch of input.batchUpdates || []) {
+        const batchId = requirePositiveId(batch.id, 'batchId');
+
+        if (updatedBatchIds.has(batchId)) {
+          throw new AppError('VALIDATION_ERROR', 'Duplicate batch update received.');
+        }
+
+        updatedBatchIds.add(batchId);
+
+        const batchCode = requireNonEmptyString(batch.batchCode, 'Batch code');
+        const mrpPaise = requireNonNegativePaise(batch.mrpPaise, 'MRP');
+        const purchaseRatePaise = requireNonNegativePaise(
+          batch.purchaseRatePaise,
+          'Purchase rate'
+        );
+        const sellingPricePaise = requireNonNegativePaise(
+          batch.sellingPricePaise,
+          'Selling price'
+        );
+
+        if (sellingPricePaise > mrpPaise && mrpPaise > 0) {
+          throw new AppError(
+            'VALIDATION_ERROR',
+            `Selling price cannot exceed MRP for batch ${batchCode}.`
+          );
+        }
+
+        const existingBatch = db.prepare(
+          'SELECT id FROM product_batches WHERE id = ? AND product_id = ?'
+        ).get(batchId, productId);
+
+        if (!existingBatch) {
+          throw new AppError(
+            'NOT_FOUND',
+            `Batch ${batchCode} does not belong to this product.`
+          );
+        }
+
+        db.prepare(`
+          UPDATE product_batches
+          SET batch_code = ?, mrp_paise = ?, purchase_rate_paise = ?,
+              selling_price_paise = ?, expiry_date = ?, is_active = ?
+          WHERE id = ? AND product_id = ?
+        `).run(
+          batchCode,
+          mrpPaise,
+          purchaseRatePaise,
+          sellingPricePaise,
+          batch.expiryDate || null,
+          batch.isActive ? 1 : 0,
+          batchId,
+          productId
+        );
+
+        writeAuditLog('BATCH_UPDATED', 'BATCH', batchId, {
+          productId,
+          batchCode,
+        });
+      }
     } else {
       const res = db.prepare(`
-        INSERT INTO products (sku, barcode, short_code, name, category, unit, gst_rate_percent, tax_inclusive, hsn_code, reorder_level, is_active, created_at, updated_at)
+        INSERT INTO products (
+          sku, barcode, short_code, name, category, unit,
+          gst_rate_percent, tax_inclusive, hsn_code, reorder_level,
+          is_active, created_at, updated_at
+        )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
       `).run(
         sku,
@@ -166,35 +238,79 @@ if (!sku) {
         now,
         now
       );
+
       productId = Number(res.lastInsertRowid);
 
       if (input.openingBatch) {
-        const mrpPaise = requireNonNegativePaise(input.openingBatch.mrpPaise, 'Opening MRP');
-        const purPaise = requireNonNegativePaise(input.openingBatch.purchaseRatePaise, 'Opening purchase rate');
-        const sellPaise = requireNonNegativePaise(input.openingBatch.sellingPricePaise, 'Opening selling price');
+        const mrpPaise = requireNonNegativePaise(
+          input.openingBatch.mrpPaise,
+          'Opening MRP'
+        );
+        const purPaise = requireNonNegativePaise(
+          input.openingBatch.purchaseRatePaise,
+          'Opening purchase rate'
+        );
+        const sellPaise = requireNonNegativePaise(
+          input.openingBatch.sellingPricePaise,
+          'Opening selling price'
+        );
         const qty = Math.max(0, Number(input.openingBatch.openingQty || 0));
-        const bCode = requireNonEmptyString(input.openingBatch.batchCode || 'BATCH-01', 'Batch code');
+        const bCode = requireNonEmptyString(
+          input.openingBatch.batchCode || 'BATCH-01',
+          'Batch code'
+        );
+
+        if (sellPaise > mrpPaise && mrpPaise > 0) {
+          throw new AppError('VALIDATION_ERROR', 'Selling price cannot exceed MRP.');
+        }
 
         const bRes = db.prepare(`
-          INSERT INTO product_batches (product_id, batch_code, mrp_paise, purchase_rate_paise, selling_price_paise, stock_qty, expiry_date, is_active, created_at)
+          INSERT INTO product_batches (
+            product_id, batch_code, mrp_paise, purchase_rate_paise,
+            selling_price_paise, stock_qty, expiry_date, is_active, created_at
+          )
           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-        `).run(productId, bCode, mrpPaise, purPaise, sellPaise, qty, input.openingBatch.expiryDate || null, now);
+        `).run(
+          productId,
+          bCode,
+          mrpPaise,
+          purPaise,
+          sellPaise,
+          qty,
+          input.openingBatch.expiryDate || null,
+          now
+        );
 
         if (qty > 0) {
           db.prepare(`
-            INSERT INTO stock_movements (product_id, batch_id, delta_qty, reason, ref_type, ref_id, notes, created_at)
+            INSERT INTO stock_movements (
+              product_id, batch_id, delta_qty, reason, ref_type,
+              ref_id, notes, created_at
+            )
             VALUES (?, ?, ?, 'OPENING', 'PRODUCT', ?, 'Opening stock on product creation', ?)
-          `).run(productId, Number(bRes.lastInsertRowid), qty, productId, now);
+          `).run(
+            productId,
+            Number(bRes.lastInsertRowid),
+            qty,
+            productId,
+            now
+          );
         }
       }
+
       writeAuditLog('PRODUCT_CREATED', 'PRODUCT', productId, { sku, name });
     }
   });
 
   tx();
-  const row = db.prepare('SELECT * FROM products WHERE id = ?').get(productId!) as Record<string, unknown>;
+
+  const row = db.prepare(
+    'SELECT * FROM products WHERE id = ?'
+  ).get(productId!) as Record<string, unknown>;
+
   return hydrateProduct(db, row);
 }
+
 
 export function toggleProductActive(
   id: number,

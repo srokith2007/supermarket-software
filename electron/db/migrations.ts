@@ -1,6 +1,9 @@
 import type Database from 'better-sqlite3';
+import fs from 'fs';
+import path from 'path';
+import { getBackupDir } from './connection';
 
-export function runMigrations(db: Database.Database): void {
+function applyMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY,
@@ -235,9 +238,12 @@ export function runMigrations(db: Database.Database): void {
   ).get();
 
   if (!supplierInvoiceMigration) {
+    const columns = db.prepare('PRAGMA table_info(purchases)').all() as Array<{ name: string }>;
+    if (!columns.some((c) => c.name === 'supplier_invoice_number')) {
+      db.exec('ALTER TABLE purchases ADD COLUMN supplier_invoice_number TEXT');
+    }
+
     db.exec(`
-      ALTER TABLE purchases
-      ADD COLUMN supplier_invoice_number TEXT;
 
       CREATE UNIQUE INDEX IF NOT EXISTS idx_purchases_supplier_invoice
       ON purchases(supplier_id, supplier_invoice_number)
@@ -249,6 +255,60 @@ export function runMigrations(db: Database.Database): void {
       'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
     ).run(3, 'supplier_invoice_number', new Date().toISOString());
   }
+
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 5').get()) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('OWNER', 'EMPLOYEE')),
+        password_hash TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        failed_attempts INTEGER NOT NULL DEFAULT 0,
+        locked_until INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_users_single_owner
+      ON users(role) WHERE role = 'OWNER';
+
+      CREATE TABLE IF NOT EXISTS recovery_codes (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        code_hash TEXT NOT NULL,
+        PRIMARY KEY (user_id, code_hash)
+      );
+    `);
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(5, 'users_and_recovery_codes', new Date().toISOString());
+  }
+
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 6').get()) {
+    db.exec('ALTER TABLE audit_logs ADD COLUMN user_id INTEGER');
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(6, 'audit_user_id', new Date().toISOString());
+  }
 }
 
+/** Copies an existing installation once, before the account tables are added. */
+function backupBeforeUpgrade(db: Database.Database): void {
+  const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'schema_migrations'").get();
+  if (!exists || db.prepare('SELECT 1 FROM schema_migrations WHERE version = 5').get()) return;
 
+  const target = path.join(getBackupDir(), 'pre-auth-upgrade.sqlite');
+  if (fs.existsSync(target)) return;
+  // Write to a temporary name so an interrupted copy is never mistaken for a good one.
+  const temp = `${target}.tmp`;
+  fs.rmSync(temp, { force: true });
+  db.prepare('VACUUM INTO ?').run(temp);
+  fs.renameSync(temp, target);
+}
+
+export function runMigrations(db: Database.Database): void {
+  backupBeforeUpgrade(db);
+  // All or nothing: a failure leaves the database as it was.
+  db.transaction(() => applyMigrations(db))();
+}

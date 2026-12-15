@@ -84,6 +84,15 @@ export interface ProductInput {
     openingQty: number;
     expiryDate?: string | null;
   };
+  batchUpdates?: Array<{
+    id: number;
+    batchCode: string;
+    mrpPaise: number;
+    purchaseRatePaise: number;
+    sellingPricePaise: number;
+    expiryDate?: string | null;
+    isActive: boolean;
+  }>;
 }
 
 export interface Supplier {
@@ -319,12 +328,34 @@ export interface LogExportResult {
   outputDirectory?: string;
 }
 
+export interface AuthUser {
+  id: number;
+  email: string;
+  name: string;
+  role: 'OWNER' | 'EMPLOYEE';
+  isActive: boolean;
+}
+
+export interface AuthStatus {
+  needsSetup: boolean;
+  pinRequired: boolean;
+  user: AuthUser | null;
+}
+
 export interface AppApi {
-  session: {
-    status: () => Promise<ApiResult<SessionState>>;
-    unlock: (pin: string) => Promise<ApiResult<{ unlocked: boolean }>>;
-    lock: () => Promise<ApiResult<{ unlocked: boolean }>>;
-    setPin: (currentPin: string | null, newPin: string) => Promise<ApiResult<{ updated: boolean }>>;
+  auth: {
+    status: () => Promise<ApiResult<AuthStatus>>;
+    setupOwner: (input: { email: string; name: string; password: string; currentPin?: string })
+      => Promise<ApiResult<{ recoveryCodes: string[] }>>;
+    login: (email: string, password: string) => Promise<ApiResult<AuthUser>>;
+    logout: () => Promise<ApiResult<void>>;
+    recover: (email: string, code: string, password: string) => Promise<ApiResult<void>>;
+  };
+
+  employees: {
+    list: () => Promise<ApiResult<AuthUser[]>>;
+    create: (input: { email: string; name: string; password: string }) => Promise<ApiResult<{ id: number }>>;
+    update: (id: number, patch: { password?: string; isActive?: boolean }) => Promise<ApiResult<void>>;
   };
 
   settings: {
