@@ -56,6 +56,11 @@ export const IPC = {
   BACKUP_RESTORE_FILE: 'backup:restore-file',
 
   PRINT_RECEIPT_80MM: 'print:receipt80mm',
+  SCALE_LIST_PORTS: 'scale:list-ports',
+  SCALE_CONNECT: 'scale:connect',
+  SCALE_DISCONNECT: 'scale:disconnect',
+  SCALE_STATUS: 'scale:status',
+  SCALE_READING: 'scale:reading',
   LOGS_EXPORT: 'logs:export',
 } as const;
 

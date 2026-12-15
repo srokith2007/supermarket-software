@@ -1,9 +1,10 @@
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Scale, CheckCircle2 } from 'lucide-react';
 import { Modal } from './Modal';
-import type { Product, ProductBatch } from '@shared/types';
+import type { Product, ProductBatch, ScaleReading } from '@shared/types';
 import { formatInrFromPaise } from '../../../electron/services/money';
+import { api } from '../api';
 
 interface WeightEntryModalProps {
   product: Product | null;
@@ -19,10 +20,20 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
   onAdd,
 }) => {
   const [grams, setGrams] = useState('');
+  const [scaleReading, setScaleReading] = useState<ScaleReading | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = api.weighing.onReading((reading) => {
+      setScaleReading(reading);
+    });
+
+    return unsubscribe;
+  }, []);
 
   if (!product || !batch) return null;
 
   const enteredGrams = Number(grams);
+
   const validWeight =
     grams.trim() !== '' &&
     Number.isInteger(enteredGrams) &&
@@ -42,6 +53,12 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
     setGrams('');
   };
 
+  const useScaleWeight = () => {
+    if (!scaleReading || !scaleReading.stable) return;
+
+    setGrams(String(scaleReading.weightGrams));
+  };
+
   return (
     <Modal
       open={Boolean(product && batch)}
@@ -51,6 +68,7 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
       maxWidthClass="max-w-md"
     >
       <div className="space-y-4">
+        {/* Available Stock */}
         <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-700">
             <Scale className="w-4 h-4 text-emerald-700" />
@@ -62,6 +80,47 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
           </div>
         </div>
 
+        {/* Weighing Machine */}
+        <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2">
+          <div className="flex items-center gap-2 font-semibold text-blue-800">
+            <Scale className="w-4 h-4" />
+            Weighing Machine
+          </div>
+
+          {scaleReading ? (
+            <>
+              <p className="text-xl font-bold text-slate-900">
+                {scaleReading.weightGrams} g
+              </p>
+
+              <p className="text-xs text-slate-600">
+                {scaleReading.stable
+                  ? 'Stable reading'
+                  : 'Waiting for stable reading'}
+              </p>
+
+              <button
+                type="button"
+                disabled={
+                  !scaleReading.stable ||
+                  scaleReading.weightGrams < 40 ||
+                  scaleReading.weightGrams > batch.stockQty * 1000 ||
+                  scaleReading.weightGrams % 2 !== 0
+                }
+                onClick={useScaleWeight}
+                className="w-full rounded-lg bg-blue-600 px-3 py-2 text-white font-semibold disabled:opacity-40"
+              >
+                Use Scale Weight
+              </button>
+            </>
+          ) : (
+            <p className="text-sm text-slate-600">
+              No scale reading received. You can enter weight manually below.
+            </p>
+          )}
+        </div>
+
+        {/* Manual Weight Entry */}
         <div>
           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
             Weight in Grams (g)
@@ -89,6 +148,7 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
           )}
         </div>
 
+        {/* Amount Preview */}
         <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-4 space-y-2">
           <div className="flex justify-between text-sm">
             <span className="text-slate-600">Weight</span>
@@ -112,6 +172,7 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
           </div>
         </div>
 
+        {/* Add to Bill */}
         <button
           type="button"
           disabled={!validWeight}

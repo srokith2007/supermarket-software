@@ -1,3 +1,4 @@
+
 import type Database from 'better-sqlite3';
 import { getDb } from '../db/connection';
 import { writeAuditLog } from './audit';
@@ -20,6 +21,7 @@ import type {
   CartLineInput,
   ComputedSaleLine,
   CreateSaleInput,
+  DigitalPaymentMethod,
   SalePreview,
   SaleRecord,
   SalesListFilter,
@@ -53,7 +55,10 @@ function computeSalePreviewInternal(
   const settings = getStoreSettings();
   const custState = (input.customerStateCode || settings.stateCode).trim();
   const isSameState = custState === settings.stateCode;
-  const billDiscountRequested = requireNonNegativePaise(input.billDiscountPaise ?? 0, 'Bill discount');
+  const billDiscountRequested = requireNonNegativePaise(
+    input.billDiscountPaise ?? 0,
+    'Bill discount'
+  );
 
   interface DraftLine {
     productId: number;
@@ -73,17 +78,21 @@ function computeSalePreviewInternal(
   }
 
   const drafts: DraftLine[] = [];
-  let rawGrossSum = 0;
   let itemDiscountSum = 0;
 
   for (const item of input.items) {
     const productId = requirePositiveId(item.productId, 'productId');
     const batchId = requirePositiveId(item.batchId, 'batchId');
     const qty = requirePositiveQty(item.qty, 'Item quantity');
-    const itemDisc = requireNonNegativePaise(item.discountPaise ?? 0, 'Item discount');
+    const itemDisc = requireNonNegativePaise(
+      item.discountPaise ?? 0,
+      'Item discount'
+    );
 
     const prod = db
-      .prepare('SELECT id, name, unit, gst_rate_percent, tax_inclusive, hsn_code FROM products WHERE id = ?')
+      .prepare(
+        'SELECT id, name, unit, gst_rate_percent, tax_inclusive, hsn_code FROM products WHERE id = ?'
+      )
       .get(productId) as
       | {
           id: number;
@@ -94,18 +103,24 @@ function computeSalePreviewInternal(
           hsn_code: string;
         }
       | undefined;
-    if (!prod) throw new AppError('NOT_FOUND', `Product #${productId} not found.`);
+
+    if (!prod) {
+      throw new AppError('NOT_FOUND', `Product #${productId} not found.`);
+    }
 
     const batch = getBatchById(db, batchId);
+
     if (batch.productId !== productId) {
-      throw new AppError('VALIDATION_ERROR', `Batch ${batch.batchCode} does not match product ${prod.name}.`);
+      throw new AppError(
+        'VALIDATION_ERROR',
+        `Batch ${batch.batchCode} does not match product ${prod.name}.`
+      );
     }
 
     const grossPaise = Math.round(qty * batch.sellingPricePaise);
     const cappedItemDisc = Math.min(itemDisc, grossPaise);
     const afterItemDisc = Math.max(0, grossPaise - cappedItemDisc);
 
-    rawGrossSum += grossPaise;
     itemDiscountSum += cappedItemDisc;
 
     drafts.push({
@@ -126,12 +141,15 @@ function computeSalePreviewInternal(
     });
   }
 
-  const netAfterItemDiscSum = drafts.reduce((s, d) => s + d.afterItemDiscountPaise, 0);
   const billDiscountAllocations = allocateBillDiscountProportionally(
     drafts.map((d) => d.afterItemDiscountPaise),
     billDiscountRequested
   );
-  const actualBillDiscountPaise = billDiscountAllocations.reduce((s, v) => s + v, 0);
+
+  const actualBillDiscountPaise = billDiscountAllocations.reduce(
+    (s, v) => s + v,
+    0
+  );
 
   let subtotalPaise = 0;
   let taxablePaise = 0;
@@ -152,7 +170,12 @@ function computeSalePreviewInternal(
     let lTotal = 0;
 
     if (d.taxInclusive) {
-      const ex = extractTaxFromInclusiveGross(lineNetPaise, d.gstRatePercent, isSameState);
+      const ex = extractTaxFromInclusiveGross(
+        lineNetPaise,
+        d.gstRatePercent,
+        isSameState
+      );
+
       lineTaxable = ex.taxablePaise;
       lCgst = ex.cgstPaise;
       lSgst = ex.sgstPaise;
@@ -160,7 +183,13 @@ function computeSalePreviewInternal(
       lTotal = lineNetPaise;
     } else {
       lineTaxable = lineNetPaise;
-      const sp = splitTaxAmounts(lineTaxable, d.gstRatePercent, isSameState);
+
+      const sp = splitTaxAmounts(
+        lineTaxable,
+        d.gstRatePercent,
+        isSameState
+      );
+
       lCgst = sp.cgstPaise;
       lSgst = sp.sgstPaise;
       lIgst = sp.igstPaise;
@@ -195,7 +224,7 @@ function computeSalePreviewInternal(
     };
   });
 
-  // Round to nearest rupee (100 paise) for clean retail counter cash settlement
+  // Round to nearest rupee (100 paise) for clean retail counter cash settlement.
   const grandTotalPaise = Math.round(rawGrandTotalPaise / 100) * 100;
   const roundOffPaise = grandTotalPaise - rawGrandTotalPaise;
 
@@ -224,14 +253,27 @@ export function previewSale(input: {
 
 export function createSale(input: CreateSaleInput): SaleRecord {
   if (!Array.isArray(input.items) || input.items.length === 0) {
-    throw new AppError('VALIDATION_ERROR', 'Cannot create bill with an empty cart.');
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'Cannot create bill with an empty cart.'
+    );
   }
 
-  let cashPaise = requireNonNegativePaise(input.cashAmountPaise, 'Cash amount');
-  const upiPaise = requireNonNegativePaise(
-  input.digitalAmountPaise ?? input.upiAmountPaise ?? 0,
-  'Digital payment amount'
-);
+  let cashPaise = requireNonNegativePaise(
+    input.cashAmountPaise,
+    'Cash amount'
+  );
+
+  const digitalPaise = requireNonNegativePaise(
+    input.digitalAmountPaise ?? input.upiAmountPaise ?? 0,
+    'Digital payment amount'
+  );
+
+  const validDigitalMethods: DigitalPaymentMethod[] = [
+    'UPI',
+    'CREDIT_CARD',
+    'DEBIT_CARD',
+  ];
 
   const db = getDb();
   const settings = getStoreSettings();
@@ -246,80 +288,136 @@ export function createSale(input: CreateSaleInput): SaleRecord {
       customerStateCode: input.customerStateCode,
     });
 
-    
-if (input.paymentMode === 'CASH') {
-  // Exact cash payment can be recorded without entering the tender manually.
-  if (cashPaise === 0) {
-    cashPaise = preview.grandTotalPaise;
-  } else if (cashPaise < preview.grandTotalPaise) {
-    throw new AppError(
-      'PAYMENT_MISMATCH',
-      'Cash received cannot be less than the bill total.'
-    );
-  }
-} else if (input.paymentMode === 'DIGITAL') {
-  if (!input.digitalConfirmed) {
-    throw new AppError(
-      'PAYMENT_MISMATCH',
-      'Confirm that the UPI or card payment was received before completing the bill.'
-    );
-  }
+    let digitalPaymentMethod: DigitalPaymentMethod | null = null;
 
-  if (input.digitalAmountPaise !== preview.grandTotalPaise) {
-    throw new AppError(
-      'PAYMENT_MISMATCH',
-      'Digital payment amount must equal the bill total.'
+    if (input.paymentMode === 'CASH') {
+      // Exact cash payment can be recorded without entering the tender manually.
+      if (cashPaise === 0) {
+        cashPaise = preview.grandTotalPaise;
+      } else if (cashPaise < preview.grandTotalPaise) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Cash received cannot be less than the bill total.'
+        );
+      }
+    } else if (input.paymentMode === 'DIGITAL') {
+      if (!input.digitalConfirmed) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Confirm that the digital payment was received before completing the bill.'
+        );
+      }
+
+      if (
+        !input.digitalPaymentMethod ||
+        !validDigitalMethods.includes(input.digitalPaymentMethod)
+      ) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Select UPI, Credit Card, or Debit Card as the digital payment method.'
+        );
+      }
+
+      if (digitalPaise !== preview.grandTotalPaise) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Digital payment amount must equal the bill total.'
+        );
+      }
+
+      digitalPaymentMethod = input.digitalPaymentMethod;
+    } else {
+      throw new AppError(
+        'PAYMENT_MISMATCH',
+        'Only Cash and Digital payment methods are accepted for new sales.'
+      );
+    }
+
+    const invoiceNumber = consumeNextDocumentNumber(
+      db,
+      'SALE',
+      settings.invoicePrefix
     );
-  }
-} else {
-  throw new AppError(
-    'PAYMENT_MISMATCH',
-    'Only Cash and Digital payment methods are accepted for new sales.'
-  );
-}
 
-
-    const invoiceNumber = consumeNextDocumentNumber(db, 'SALE', settings.invoicePrefix);
+    // UPI status is only used for UPI transactions.
+    // Card transactions are confirmed at the counter and do not use UPI status.
     const upiStatus: UpiStatus =
-  input.paymentMode === 'DIGITAL' ? 'PAID' : 'NONE';
+      digitalPaymentMethod === 'UPI' ? 'PAID' : 'NONE';
 
-    const saleRes = db.prepare(`
-      INSERT INTO sales (
-        invoice_number, customer_name, customer_phone,
-        subtotal_paise, item_discount_paise, bill_discount_paise, total_discount_paise,
-        taxable_paise, cgst_paise, sgst_paise, igst_paise, round_off_paise, grand_total_paise,
-        payment_mode, cash_amount_paise, upi_amount_paise, upi_txn_ref, upi_status,
-        status, cancelled_reason, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', NULL, ?)
-    `).run(
-      invoiceNumber,
-      input.customerName?.trim() || null,
-      input.customerPhone?.trim() || null,
-      preview.subtotalPaise,
-      preview.itemDiscountPaise,
-      preview.billDiscountPaise,
-      preview.totalDiscountPaise,
-      preview.taxablePaise,
-      preview.cgstPaise,
-      preview.sgstPaise,
-      preview.igstPaise,
-      preview.roundOffPaise,
-      preview.grandTotalPaise,
-      input.paymentMode,
-      cashPaise,
-      upiPaise,
-      input.upiTxnRef?.trim() || null,
-      upiStatus,
-      now
-    );
+    const saleRes = db
+      .prepare(`
+        INSERT INTO sales (
+          invoice_number,
+          customer_name,
+          customer_phone,
+          subtotal_paise,
+          item_discount_paise,
+          bill_discount_paise,
+          total_discount_paise,
+          taxable_paise,
+          cgst_paise,
+          sgst_paise,
+          igst_paise,
+          round_off_paise,
+          grand_total_paise,
+          payment_mode,
+          digital_payment_method,
+          cash_amount_paise,
+          upi_amount_paise,
+          upi_txn_ref,
+          upi_status,
+          status,
+          cancelled_reason,
+          created_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'COMPLETED', NULL, ?
+        )
+      `)
+      .run(
+        invoiceNumber,
+        input.customerName?.trim() || null,
+        input.customerPhone?.trim() || null,
+        preview.subtotalPaise,
+        preview.itemDiscountPaise,
+        preview.billDiscountPaise,
+        preview.totalDiscountPaise,
+        preview.taxablePaise,
+        preview.cgstPaise,
+        preview.sgstPaise,
+        preview.igstPaise,
+        preview.roundOffPaise,
+        preview.grandTotalPaise,
+        input.paymentMode,
+        digitalPaymentMethod,
+        cashPaise,
+        digitalPaise,
+        input.upiTxnRef?.trim() || null,
+        upiStatus,
+        now
+      );
 
     saleId = Number(saleRes.lastInsertRowid);
 
     const insertSaleItem = db.prepare(`
       INSERT INTO sale_items (
-        sale_id, product_id, batch_id, product_name, batch_code, hsn_code, unit,
-        qty, mrp_paise, unit_price_paise, gross_amount_paise, discount_paise,
-        taxable_amount_paise, gst_rate_percent, cgst_paise, sgst_paise, igst_paise, line_total_paise
+        sale_id,
+        product_id,
+        batch_id,
+        product_name,
+        batch_code,
+        hsn_code,
+        unit,
+        qty,
+        mrp_paise,
+        unit_price_paise,
+        gross_amount_paise,
+        discount_paise,
+        taxable_amount_paise,
+        gst_rate_percent,
+        cgst_paise,
+        sgst_paise,
+        igst_paise,
+        line_total_paise
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
@@ -358,12 +456,24 @@ if (input.paymentMode === 'CASH') {
   });
 
   tx();
-  writeAuditLog('SALE_CREATED', 'SALE', saleId, { paymentMode: input.paymentMode });
+
+  writeAuditLog('SALE_CREATED', 'SALE', saleId, {
+    paymentMode: input.paymentMode,
+    digitalPaymentMethod:
+      input.paymentMode === 'DIGITAL'
+        ? input.digitalPaymentMethod
+        : null,
+  });
+
   return getSaleById(saleId);
 }
 
-function mapSaleRow(db: Database.Database, r: Record<string, unknown>): SaleRecord {
+function mapSaleRow(
+  db: Database.Database,
+  r: Record<string, unknown>
+): SaleRecord {
   const saleId = Number(r.id);
+
   const itemRows = db
     .prepare('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC')
     .all(saleId) as Array<Record<string, unknown>>;
@@ -405,12 +515,17 @@ function mapSaleRow(db: Database.Database, r: Record<string, unknown>): SaleReco
     roundOffPaise: Number(r.round_off_paise),
     grandTotalPaise: Number(r.grand_total_paise),
     paymentMode: String(r.payment_mode) as SaleRecord['paymentMode'],
+    digitalPaymentMethod: r.digital_payment_method
+      ? (String(r.digital_payment_method) as DigitalPaymentMethod)
+      : null,
     cashAmountPaise: Number(r.cash_amount_paise),
     upiAmountPaise: Number(r.upi_amount_paise),
     upiTxnRef: r.upi_txn_ref ? String(r.upi_txn_ref) : null,
     upiStatus: String(r.upi_status) as SaleRecord['upiStatus'],
     status: String(r.status) as SaleRecord['status'],
-    cancelledReason: r.cancelled_reason ? String(r.cancelled_reason) : null,
+    cancelledReason: r.cancelled_reason
+      ? String(r.cancelled_reason)
+      : null,
     createdAt: String(r.created_at),
   };
 }
@@ -418,8 +533,15 @@ function mapSaleRow(db: Database.Database, r: Record<string, unknown>): SaleReco
 export function getSaleById(id: number): SaleRecord {
   const sid = requirePositiveId(id, 'saleId');
   const db = getDb();
-  const r = db.prepare('SELECT * FROM sales WHERE id = ?').get(sid) as Record<string, unknown> | undefined;
-  if (!r) throw new AppError('NOT_FOUND', `Sale #${sid} not found.`);
+
+  const r = db
+    .prepare('SELECT * FROM sales WHERE id = ?')
+    .get(sid) as Record<string, unknown> | undefined;
+
+  if (!r) {
+    throw new AppError('NOT_FOUND', `Sale #${sid} not found.`);
+  }
+
   return mapSaleRow(db, r);
 }
 
@@ -432,26 +554,50 @@ export function listSales(filter: SalesListFilter = {}): SaleRecord[] {
     clauses.push('status = ?');
     params.push(filter.status);
   }
-  if (filter.search && filter.search.trim()) {
+
+  if (filter.customerType === 'WALK_IN') {
+    clauses.push("(customer_name IS NULL OR TRIM(customer_name) = '')");
+  } else if (filter.customerType === 'REGISTERED') {
+    clauses.push("(customer_name IS NOT NULL AND TRIM(customer_name) != '')");
+  }
+
+  if (filter.paymentMode === 'DIGITAL') {
+    clauses.push("payment_mode IN ('DIGITAL', 'UPI')");
+  } else if (filter.paymentMode && filter.paymentMode !== 'ALL') {
+    clauses.push('payment_mode = ?');
+    params.push(filter.paymentMode);
+  }
+
+  if (filter.search?.trim()) {
     const like = `%${filter.search.trim()}%`;
-    clauses.push("(invoice_number LIKE ? OR COALESCE(customer_name, '') LIKE ? OR COALESCE(customer_phone, '') LIKE ? OR COALESCE(upi_txn_ref, '') LIKE ?)");
+
+    clauses.push(
+      "(invoice_number LIKE ? OR COALESCE(customer_name, '') LIKE ? OR COALESCE(customer_phone, '') LIKE ? OR COALESCE(upi_txn_ref, '') LIKE ?)"
+    );
+
     params.push(like, like, like, like);
   }
+
   if (filter.dateFrom) {
     clauses.push('substr(created_at, 1, 10) >= ?');
     params.push(filter.dateFrom);
   }
+
   if (filter.dateTo) {
     clauses.push('substr(created_at, 1, 10) <= ?');
     params.push(filter.dateTo);
   }
 
-  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const whereSql =
+    clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+
   const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
   params.push(limit);
 
   const rows = db
-    .prepare(`SELECT * FROM sales ${whereSql} ORDER BY id DESC LIMIT ?`)
+    .prepare(
+      `SELECT * FROM sales ${whereSql} ORDER BY id DESC LIMIT ?`
+    )
     .all(...params) as Array<Record<string, unknown>>;
 
   return rows.map((r) => mapSaleRow(db, r));
@@ -464,8 +610,12 @@ export function cancelSale(id: number, reason: string): SaleRecord {
 
   const tx = db.transaction(() => {
     const sale = getSaleById(sid);
+
     if (sale.status === 'CANCELLED') {
-      throw new AppError('INVALID_STATE', `Invoice ${sale.invoiceNumber} is already cancelled.`);
+      throw new AppError(
+        'INVALID_STATE',
+        `Invoice ${sale.invoiceNumber} is already cancelled.`
+      );
     }
 
     for (const line of sale.lines) {
@@ -480,13 +630,16 @@ export function cancelSale(id: number, reason: string): SaleRecord {
       });
     }
 
-    db.prepare("UPDATE sales SET status = 'CANCELLED', cancelled_reason = ? WHERE id = ?").run(
-      cleanReason,
-      sid
-    );
+    db.prepare(
+      "UPDATE sales SET status = 'CANCELLED', cancelled_reason = ? WHERE id = ?"
+    ).run(cleanReason, sid);
   });
 
   tx();
-  writeAuditLog('SALE_CANCELLED', 'SALE', sid, { reason: cleanReason });
+
+  writeAuditLog('SALE_CANCELLED', 'SALE', sid, {
+    reason: cleanReason,
+  });
+
   return getSaleById(sid);
 }

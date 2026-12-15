@@ -7,6 +7,7 @@ import { Receipt80mm } from '../components/Receipt80mm';
 import { PrintActions } from '../components/PrintActions';
 import { formatInrFromPaise } from '../../../electron/services/money';
 import type { SaleRecord, StoreSettings } from '@shared/types';
+
 function formatSaleDateTime(isoDate: string): string {
   return new Date(isoDate).toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
@@ -18,6 +19,7 @@ function formatSaleDateTime(isoDate: string): string {
     hour12: true,
   });
 }
+
 interface SalesHistoryProps {
   settings: StoreSettings;
 }
@@ -25,6 +27,19 @@ interface SalesHistoryProps {
 export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [search, setSearch] = useState('');
+
+  const [customerType, setCustomerType] = useState<
+    'ALL' | 'WALK_IN' | 'REGISTERED'
+  >('ALL');
+
+  const [paymentMode, setPaymentMode] = useState<
+    'ALL' | 'CASH' | 'UPI' | 'SPLIT' | 'DIGITAL'
+  >('ALL');
+
+  const [status, setStatus] = useState<
+    'ALL' | 'COMPLETED' | 'CANCELLED'
+  >('ALL');
+
   const [selectedSale, setSelectedSale] = useState<SaleRecord | null>(null);
   const [cancelTarget, setCancelTarget] = useState<SaleRecord | null>(null);
   const [cancelReason, setCancelReason] = useState('Customer returned items');
@@ -33,13 +48,21 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
 
   const searchRequestRef = useRef(0);
 
-  const loadSales = async (query: string = search) => {
+  const loadSales = async (
+    query: string = search,
+    customer: typeof customerType = customerType,
+    payment: typeof paymentMode = paymentMode,
+    saleStatus: typeof status = status
+  ) => {
     const requestId = ++searchRequestRef.current;
 
     try {
       const list = unwrap(
         await api.sales.list({
           search: query.trim() || undefined,
+          customerType: customer === 'ALL' ? undefined : customer,
+          paymentMode: payment === 'ALL' ? undefined : payment,
+          status: saleStatus === 'ALL' ? undefined : saleStatus,
           limit: 100,
         })
       );
@@ -55,16 +78,22 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
     }
   };
 
-  // Debounced search: query database only after typing pauses.
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      loadSales(search);
+      loadSales(search, customerType, paymentMode, status);
     }, 300);
 
     return () => {
       window.clearTimeout(timer);
     };
-  }, [search]);
+  }, [search, customerType, paymentMode, status]);
+
+  const handleClearFilters = () => {
+    setSearch('');
+    setCustomerType('ALL');
+    setPaymentMode('ALL');
+    setStatus('ALL');
+  };
 
   const handleConfirmCancel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,7 +111,7 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
         `Cancelled ${cancelledSale.invoiceNumber} and restored batch stock.`
       );
 
-      await loadSales(search);
+      await loadSales(search, customerType, paymentMode, status);
     } catch (e) {
       setErrMsg((e as Error).message);
     }
@@ -90,25 +119,60 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
 
   const handleVerifyUpi = async (
     saleId: number,
-    status: 'PAID' | 'FAILED'
+    upiStatus: 'PAID' | 'FAILED'
   ) => {
     setErrMsg(null);
 
     try {
       const updated = unwrap(
-        await api.payment.verifyUpi(saleId, status)
+        await api.payment.verifyUpi(saleId, upiStatus)
       );
 
       setSelectedSale(updated);
       setFeedback(
-        `Updated UPI status for ${updated.invoiceNumber} to ${status}.`
+        `Updated UPI status for ${updated.invoiceNumber} to ${upiStatus}.`
       );
 
-      await loadSales(search);
+      await loadSales(search, customerType, paymentMode, status);
     } catch (e) {
       setErrMsg((e as Error).message);
     }
   };
+
+  const getPaymentDisplay = (sale: SaleRecord): string => {
+  if (sale.paymentMode === 'CASH') {
+    return 'CASH';
+  }
+
+  if (sale.paymentMode === 'SPLIT') {
+    return 'SPLIT';
+  }
+
+  const method = sale.digitalPaymentMethod;
+
+  if (method === 'UPI') {
+    return `DIGITAL — UPI ${
+      sale.upiStatus === 'NONE' ? '' : sale.upiStatus
+    }`.trim();
+  }
+
+  if (method === 'CREDIT_CARD') {
+    return 'DIGITAL — CREDIT CARD PAID';
+  }
+
+  if (method === 'DEBIT_CARD') {
+    return 'DIGITAL — DEBIT CARD PAID';
+  }
+
+  // Fallback for older records without a stored payment subtype.
+  if (sale.paymentMode === 'UPI') {
+    return `DIGITAL — UPI ${
+      sale.upiStatus === 'NONE' ? '' : sale.upiStatus
+    }`.trim();
+  }
+
+  return 'DIGITAL';
+};
 
   return (
     <div className="p-5 space-y-4 bg-slate-50 min-h-full">
@@ -119,13 +183,60 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
           </h1>
         </div>
 
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search invoice #, customer, UTR..."
-          className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white w-64 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search invoice, customer, phone, UTR..."
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white w-64 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+          />
+
+          <select
+            value={customerType}
+            onChange={(e) =>
+              setCustomerType(e.target.value as typeof customerType)
+            }
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white"
+          >
+            <option value="ALL">All Customers</option>
+            <option value="WALK_IN">Walk-in</option>
+            <option value="REGISTERED">Registered</option>
+          </select>
+
+          <select
+            value={paymentMode}
+            onChange={(e) =>
+              setPaymentMode(e.target.value as typeof paymentMode)
+            }
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white"
+          >
+            <option value="ALL">All Payments</option>
+            <option value="CASH">Cash</option>
+            <option value="DIGITAL">Digital</option>
+            <option value="SPLIT">Split</option>
+          </select>
+
+          <select
+            value={status}
+            onChange={(e) =>
+              setStatus(e.target.value as typeof status)
+            }
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white"
+          >
+            <option value="ALL">All Statuses</option>
+            <option value="COMPLETED">Completed</option>
+            <option value="CANCELLED">Cancelled</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={handleClearFilters}
+            className="px-3 py-2 text-xs rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100"
+          >
+            Clear Filters
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -170,13 +281,9 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
                 </td>
 
                 <td className="py-2.5 px-3">
-                  <span className="font-semibold">{s.paymentMode}</span>
-
-                  {s.upiAmountPaise > 0 && (
-                    <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-slate-100">
-                      UPI: {s.upiStatus}
-                    </span>
-                  )}
+                  <span className="font-semibold">
+                    {getPaymentDisplay(s)}
+                  </span>
                 </td>
 
                 <td className="py-2.5 px-3">
@@ -309,4 +416,3 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
     </div>
   );
 };
-

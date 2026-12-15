@@ -291,6 +291,35 @@ function applyMigrations(db: Database.Database): void {
       'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
     ).run(6, 'audit_user_id', new Date().toISOString());
   }
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 7').get()) {
+  const salesColumns = db.prepare('PRAGMA table_info(sales)').all() as Array<{
+    name: string;
+  }>;
+
+  if (!salesColumns.some((column) => column.name === 'digital_payment_method')) {
+    db.exec(`
+      ALTER TABLE sales
+      ADD COLUMN digital_payment_method TEXT
+      CHECK (
+        digital_payment_method IS NULL OR
+        digital_payment_method IN ('UPI', 'CREDIT_CARD', 'DEBIT_CARD')
+      )
+    `);
+  }
+
+  // Existing generic DIGITAL and historical UPI records are assigned UPI,
+  // as requested. Existing sales and their amounts remain unchanged.
+  db.exec(`
+    UPDATE sales
+    SET digital_payment_method = 'UPI'
+    WHERE payment_mode IN ('DIGITAL', 'UPI')
+      AND digital_payment_method IS NULL
+  `);
+
+  db.prepare(
+    'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+  ).run(7, 'digital_payment_method', new Date().toISOString());
+}
 }
 
 /** Copies an existing installation once, before the account tables are added. */

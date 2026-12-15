@@ -102,6 +102,25 @@ const api: AppApi = {
       ipcRenderer.invoke(IPC.PRINT_RECEIPT_80MM, saleId, savePdf),
   },
 
+  weighing: {
+    listPorts: () => ipcRenderer.invoke(IPC.SCALE_LIST_PORTS),
+    connect: (config) => ipcRenderer.invoke(IPC.SCALE_CONNECT, config),
+    disconnect: () => ipcRenderer.invoke(IPC.SCALE_DISCONNECT),
+    isConnected: () => ipcRenderer.invoke(IPC.SCALE_STATUS),
+
+    onReading: (callback) => {
+      const listener = (_event: Electron.IpcRendererEvent, reading: any) => {
+        callback(reading);
+      };
+
+      ipcRenderer.on(IPC.SCALE_READING, listener);
+
+      return () => {
+        ipcRenderer.removeListener(IPC.SCALE_READING, listener);
+      };
+    },
+  },
+
   logs: {
     export: () => ipcRenderer.invoke(IPC.LOGS_EXPORT),
   },

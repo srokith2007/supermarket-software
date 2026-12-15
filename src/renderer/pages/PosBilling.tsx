@@ -21,6 +21,7 @@ import { Modal } from '../components/Modal';
 import { formatInrFromPaise, rupeesToPaise } from '../../../electron/services/money';
 import type {
   CartLineInput,
+  DigitalPaymentMethod,
   PaymentMode,
   Product,
   ProductBatch,
@@ -57,6 +58,8 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   const [customerPhone, setCustomerPhone] = useState('');
 
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('CASH');
+  const [digitalPaymentMethod, setDigitalPaymentMethod] =
+    useState<DigitalPaymentMethod>('UPI');
   const [cashRupees, setCashRupees] = useState<string>('0');
   const [digitalConfirmed, setDigitalConfirmed] = useState(false);
 
@@ -138,9 +141,11 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       setCustomerName('');
       setCustomerPhone('');
       setPaymentMode('CASH');
+      setDigitalPaymentMethod('UPI');
       setCashRupees('0');
       setBillDiscountRupees('0');
       setDigitalConfirmed(false);
+      setDigitalPaymentMethod('UPI');
       setErrorBanner('');
     } catch (err) {
       setErrorBanner((err as Error).message);
@@ -245,6 +250,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
       // Digital payment must be confirmed again.
       setDigitalConfirmed(false);
+      setDigitalPaymentMethod('UPI');
     } catch (err) {
       setErrorBanner((err as Error).message);
     } finally {
@@ -718,8 +724,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           cashAmountPaise: cashPaise,
           digitalAmountPaise:
             paymentMode === 'DIGITAL' ? totalPaise : 0,
-          digitalConfirmed:
+                    digitalConfirmed:
             paymentMode === 'DIGITAL' ? digitalConfirmed : false,
+          digitalPaymentMethod:
+            paymentMode === 'DIGITAL' ? digitalPaymentMethod : undefined,
         })
       );
 
@@ -1161,11 +1169,41 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
             </div>
           )}
 
-          {paymentMode === 'DIGITAL' && (
-            <div className="bg-white p-3 rounded-lg border border-slate-200 space-y-2">
+                    {paymentMode === 'DIGITAL' && (
+            <div className="bg-white p-3 rounded-lg border border-slate-200 space-y-3">
+              <div className="text-xs font-semibold text-slate-700">
+                Select Digital Payment Method
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { method: 'UPI', label: 'UPI' },
+                    { method: 'CREDIT_CARD', label: 'Credit Card' },
+                    { method: 'DEBIT_CARD', label: 'Debit Card' },
+                  ] as const
+                ).map(({ method, label }) => (
+                  <button
+                    key={method}
+                    type="button"
+                    onClick={() => {
+                      setDigitalPaymentMethod(method);
+                      setDigitalConfirmed(false);
+                      setErrorBanner(null);
+                    }}
+                    className={`py-2 px-1 rounded-lg text-xs font-semibold border transition-colors ${
+                      digitalPaymentMethod === method
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
               <div className="text-xs text-slate-600">
-                Collect the exact bill amount using your printed UPI QR code or
-                card machine.
+                Collect the exact bill amount using the selected payment method.
               </div>
 
               <label className="flex items-start gap-2 text-xs font-medium text-slate-800 cursor-pointer">
@@ -1178,8 +1216,11 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
                   }}
                   className="mt-0.5"
                 />
-                I confirm that the customer's UPI or card payment was received
-                successfully.
+                I confirm that the customer's {digitalPaymentMethod === 'UPI'
+                  ? 'UPI'
+                  : digitalPaymentMethod === 'CREDIT_CARD'
+                    ? 'credit card'
+                    : 'debit card'} payment was received successfully.
               </label>
             </div>
           )}

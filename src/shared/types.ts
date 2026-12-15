@@ -1,4 +1,10 @@
+
 export type PaymentMode = 'CASH' | 'DIGITAL';
+
+export type DigitalPaymentMethod =
+  | 'UPI'
+  | 'CREDIT_CARD'
+  | 'DEBIT_CARD';
 
 // Supports payment modes from existing historical sales.
 export type HistoricalPaymentMode = 'CASH' | 'UPI' | 'SPLIT' | 'DIGITAL';
@@ -6,6 +12,7 @@ export type HistoricalPaymentMode = 'CASH' | 'UPI' | 'SPLIT' | 'DIGITAL';
 export type UpiStatus = 'NONE' | 'PENDING' | 'PAID' | 'FAILED';
 export type SaleStatus = 'COMPLETED' | 'CANCELLED';
 export type StockReason = 'OPENING' | 'PURCHASE' | 'SALE' | 'RETURN' | 'DAMAGE' | 'EXPIRED' | 'ADJUSTMENT';
+
 export interface AppErrorPayload {
   code: string;
   message: string;
@@ -113,6 +120,7 @@ export interface SupplierInput {
   stateCode: string;
   address?: string | null;
 }
+
 export interface SupplierProduct {
   id: number;
   supplierId: number;
@@ -216,15 +224,16 @@ export interface CreateSaleInput {
   customerPhone?: string;
   customerStateCode?: string;
 
-  // Only two payment methods for new sales
+  // Only two payment modes for new sales.
   paymentMode: PaymentMode;
 
   cashAmountPaise: number;
   upiAmountPaise?: number;
 
-  // Digital payment confirmation
+  // Digital payment details.
   digitalAmountPaise?: number;
   digitalConfirmed?: boolean;
+  digitalPaymentMethod?: DigitalPaymentMethod;
 
   upiTxnRef?: string;
   upiStatus?: UpiStatus;
@@ -236,6 +245,7 @@ export interface SaleRecord extends SalePreview {
   customerName: string | null;
   customerPhone: string | null;
   paymentMode: HistoricalPaymentMode;
+  digitalPaymentMethod: DigitalPaymentMethod | null;
   cashAmountPaise: number;
   upiAmountPaise: number;
   upiTxnRef: string | null;
@@ -250,6 +260,8 @@ export interface SalesListFilter {
   dateFrom?: string;
   dateTo?: string;
   status?: SaleStatus | 'ALL';
+  customerType?: 'WALK_IN' | 'REGISTERED' | 'ALL';
+  paymentMode?: HistoricalPaymentMode | 'ALL';
   limit?: number;
 }
 
@@ -342,6 +354,30 @@ export interface AuthStatus {
   user: AuthUser | null;
 }
 
+export interface ScaleConfig {
+  path: string;
+  baudRate: number;
+  dataBits: 7 | 8;
+  stopBits: 1 | 2;
+  parity: 'none' | 'even' | 'odd';
+  maxCapacityKg: 20 | 30;
+}
+
+export interface ScaleReading {
+  weightGrams: number;
+  weightKg: number;
+  stable: boolean;
+  timestamp: number;
+}
+
+export interface ScalePortInfo {
+  path: string;
+  manufacturer?: string;
+  serialNumber?: string;
+  vendorId?: string;
+  productId?: string;
+}
+
 export interface AppApi {
   auth: {
     status: () => Promise<ApiResult<AuthStatus>>;
@@ -404,6 +440,7 @@ export interface AppApi {
       productId: number
     ) => Promise<ApiResult<{ removed: boolean }>>;
   };
+
   purchases: {
     list: (limit?: number) => Promise<ApiResult<PurchaseRecord[]>>;
     getById: (id: number) => Promise<ApiResult<PurchaseRecord>>;
@@ -432,7 +469,7 @@ export interface AppApi {
     cancel: (id: number, reason: string) => Promise<ApiResult<SaleRecord>>;
   };
 
-    heldBills: {
+  heldBills: {
     list: () => Promise<ApiResult<HeldBillRecord[]>>;
     save: (input: HeldBillInput) => Promise<ApiResult<HeldBillRecord>>;
     resume: (id: number) => Promise<ApiResult<HeldBillRecord>>;
@@ -458,6 +495,14 @@ export interface AppApi {
 
   print: {
     receipt80mm: (saleId: number, savePdf?: boolean) => Promise<ApiResult<PrintReceiptResult>>;
+  };
+
+  weighing: {
+    listPorts: () => Promise<ApiResult<ScalePortInfo[]>>;
+    connect: (config: ScaleConfig) => Promise<ApiResult<void>>;
+    disconnect: () => Promise<ApiResult<void>>;
+    isConnected: () => Promise<ApiResult<boolean>>;
+    onReading: (callback: (reading: ScaleReading) => void) => () => void;
   };
 
   logs: {

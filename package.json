@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.electron.json",
     "start": "electron .",
-  "test": "tsc -p tsconfig.electron.json && node tests/run.cjs",
+    "test": "tsc -p tsconfig.electron.json && node tests/run.cjs",
     "rebuild:native": "electron-rebuild -f -w better-sqlite3",
     "postinstall": "node scripts/ensure-electron.cjs && npm run rebuild:native",
     "dist": "npm run build && npm run rebuild:native && electron-builder --win nsis"
@@ -19,7 +19,8 @@
     "lucide-react": "^0.460.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "serialport": "^13.0.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.0.0",

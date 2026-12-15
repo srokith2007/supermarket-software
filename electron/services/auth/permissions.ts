@@ -5,6 +5,11 @@ export type Access = 'PUBLIC' | 'STAFF' | 'OWNER';
 
 /** Every channel must be listed, otherwise the TypeScript build fails. */
 export const CHANNEL_ACCESS: Record<IpcChannel, Access> = {
+  [IPC.SCALE_LIST_PORTS]: 'OWNER',
+  [IPC.SCALE_CONNECT]: 'OWNER',
+  [IPC.SCALE_DISCONNECT]: 'OWNER',
+  [IPC.SCALE_STATUS]: 'STAFF',
+  [IPC.SCALE_READING]: 'STAFF',
   [IPC.AUTH_STATUS]: 'PUBLIC', [IPC.AUTH_SETUP]: 'PUBLIC', [IPC.AUTH_LOGIN]: 'PUBLIC',
   [IPC.AUTH_LOGOUT]: 'PUBLIC', [IPC.AUTH_RECOVER]: 'PUBLIC',
   [IPC.EMPLOYEES_LIST]: 'OWNER', [IPC.EMPLOYEES_CREATE]: 'OWNER', [IPC.EMPLOYEES_UPDATE]: 'OWNER',

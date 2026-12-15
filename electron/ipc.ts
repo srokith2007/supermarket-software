@@ -35,12 +35,18 @@ import {
   restoreBackupFile,
 } from './services/backupService';
 import { printReceipt80mm } from './services/printService';
-import { getLogFiles } from './services/logService';
 import {
   listSupplierProducts,
   addSupplierProduct,
   removeSupplierProduct,
 } from './services/supplierProductService';
+import {
+  getAvailablePorts,
+  connectScale,
+  disconnectScale,
+  isScaleConnected,
+} from './weighing/scaleService';
+import { getLogFiles, writeLog } from './services/logService';
 
 type Listener = Parameters<typeof ipcMain.handle>[1];
 
@@ -303,6 +309,44 @@ export function registerIpcHandlers(): void {
       return printReceipt80mm(saleId, Boolean(savePdf));
     })
   );
+  
+
+  handle(IPC.SCALE_LIST_PORTS, () =>
+    wrapIpc(async () => {
+      return getAvailablePorts();
+    })
+  );
+
+  handle(IPC.SCALE_CONNECT, (event, config) =>
+    wrapIpc(async () => {
+      await connectScale(
+        config,
+        (reading) => {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send(IPC.SCALE_READING, reading);
+          }
+        },
+        (status) => {
+          writeLog('INFO', `Weighing scale: ${status}`);
+        }
+      );
+
+      return { connected: true };
+    })
+  );
+
+  handle(IPC.SCALE_DISCONNECT, () =>
+    wrapIpc(async () => {
+      await disconnectScale();
+      return { disconnected: true };
+    })
+  );
+
+    handle(IPC.SCALE_STATUS, () =>
+    wrapIpc(() => isScaleConnected())
+  );
+
+
   handle(IPC.LOGS_EXPORT, () =>
     wrapIpc(async () => {
       const files = getLogFiles();
