@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3';
 
 export function consumeNextDocumentNumber(
   db: Database.Database,
-  docType: 'SALE' | 'PURCHASE',
+  docType: 'SALE' | 'PURCHASE' | 'SUPPLIER_RETURN',
   fallbackPrefix: string
 ): string {
   const row = db

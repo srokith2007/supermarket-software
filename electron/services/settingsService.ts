@@ -1,7 +1,41 @@
 import { getDb } from '../db/connection';
 import { writeAuditLog } from './audit';
 import { validateGstin, validateStateCode } from './validation';
-import type { StoreSettings } from '../../src/shared/types';
+import type { ScaleConfig, StoreSettings } from '../../src/shared/types';
+
+const DEFAULT_SCALE_CONFIG: ScaleConfig = {
+  enabled: false,
+  path: '',
+  baudRate: 9600,
+  dataBits: 8,
+  stopBits: 1,
+  parity: 'none',
+  maxCapacityKg: 30,
+  format: 'unit-suffix',
+};
+
+function readScaleConfig(value: string | undefined): ScaleConfig {
+  if (!value) return DEFAULT_SCALE_CONFIG;
+
+  try {
+    const config = JSON.parse(value) as ScaleConfig;
+    if (
+      typeof config.enabled !== 'boolean' ||
+      typeof config.path !== 'string' ||
+      ![1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200].includes(config.baudRate) ||
+      ![7, 8].includes(config.dataBits) ||
+      ![1, 2].includes(config.stopBits) ||
+      !['none', 'even', 'odd'].includes(config.parity) ||
+      ![20, 30].includes(config.maxCapacityKg) ||
+      !['unit-suffix', 'status-prefixed'].includes(config.format)
+    ) {
+      throw new Error('Stored RS232 settings contain unsupported values.');
+    }
+    return config;
+  } catch (error) {
+    throw new Error(`Unable to read stored RS232 settings: ${(error as Error).message}`);
+  }
+}
 
 export function getStoreSettings(): StoreSettings {
   const db = getDb();
@@ -23,6 +57,7 @@ export function getStoreSettings(): StoreSettings {
     purchasePrefix: map.purchasePrefix || 'PUR-',
     lowStockThreshold: Number(map.lowStockThreshold || 10),
     pinEnabled: map.pinEnabled === 'true',
+    scaleConfig: readScaleConfig(map.scaleConfig),
   };
 }
 
@@ -30,11 +65,16 @@ export function getStoreSettings(): StoreSettings {
 const EDITABLE_KEYS = [
   'storeName', 'addressLine1', 'addressLine2', 'cityStatePin', 'gstin', 'stateCode',
   'phone', 'upiId', 'upiPayeeName', 'invoicePrefix', 'purchasePrefix', 'lowStockThreshold',
+  'scaleConfig',
 ] as const;
 
 export function updateStoreSettings(patch: Partial<StoreSettings>): StoreSettings {
   const current = getStoreSettings();
   const next: StoreSettings = { ...current, ...patch };
+
+  if (patch.scaleConfig) {
+    readScaleConfig(JSON.stringify(patch.scaleConfig));
+  }
 
   if (next.gstin && next.gstin.trim()) {
     validateGstin(next.gstin.trim());
@@ -47,7 +87,10 @@ export function updateStoreSettings(patch: Partial<StoreSettings>): StoreSetting
   const upsert = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
   const tx = db.transaction(() => {
     for (const key of EDITABLE_KEYS) {
-      upsert.run(key, String(next[key]));
+      const value = key === 'scaleConfig'
+        ? JSON.stringify(next.scaleConfig || DEFAULT_SCALE_CONFIG)
+        : String(next[key]);
+      upsert.run(key, value);
     }
     if (patch.invoicePrefix) {
       db.prepare("UPDATE sequences SET prefix = ? WHERE doc_type = 'SALE'").run(patch.invoicePrefix);

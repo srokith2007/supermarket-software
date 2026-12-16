@@ -82,7 +82,6 @@ function computeSalePreviewInternal(
 
   for (const item of input.items) {
     const productId = requirePositiveId(item.productId, 'productId');
-    const batchId = requirePositiveId(item.batchId, 'batchId');
     const qty = requirePositiveQty(item.qty, 'Item quantity');
     const itemDisc = requireNonNegativePaise(
       item.discountPaise ?? 0,
@@ -108,37 +107,95 @@ function computeSalePreviewInternal(
       throw new AppError('NOT_FOUND', `Product #${productId} not found.`);
     }
 
-    const batch = getBatchById(db, batchId);
+    const requestedBatchId = Number(item.batchId || 0);
+    const allocations: Array<{ batch: ReturnType<typeof getBatchById>; qty: number }> = [];
 
-    if (batch.productId !== productId) {
-      throw new AppError(
-        'VALIDATION_ERROR',
-        `Batch ${batch.batchCode} does not match product ${prod.name}.`
-      );
+    if (requestedBatchId > 0) {
+      const batch = getBatchById(db, requestedBatchId);
+      if (batch.productId !== productId) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          `Batch ${batch.batchCode} does not match product ${prod.name}.`
+        );
+      }
+      if (!batch.isActive || batch.stockQty < qty) {
+        throw new AppError(
+          'INSUFFICIENT_STOCK',
+          `Insufficient stock in batch ${batch.batchCode}. Available: ${batch.stockQty}, requested: ${qty}.`
+        );
+      }
+      allocations.push({ batch, qty });
+    } else {
+      const today = new Date().toISOString().slice(0, 10);
+      const fifoRows = db.prepare(`
+        SELECT * FROM product_batches
+        WHERE product_id = ?
+          AND is_active = 1
+          AND stock_qty > 0
+          AND (expiry_date IS NULL OR expiry_date >= ?)
+        ORDER BY created_at ASC, id ASC
+      `).all(productId, today) as Array<Record<string, unknown>>;
+
+      let remaining = qty;
+      for (const row of fifoRows) {
+        if (remaining <= 0) break;
+        const batch = getBatchById(db, Number(row.id));
+        const allocated = Math.min(
+          remaining,
+          Math.round(batch.stockQty * 1000) / 1000
+        );
+        if (allocated > 0) {
+          allocations.push({
+            batch,
+            qty: Math.round(allocated * 1000) / 1000,
+          });
+          remaining = Math.round((remaining - allocated) * 1000) / 1000;
+        }
+      }
+
+      if (remaining > 0) {
+        throw new AppError(
+          'INSUFFICIENT_STOCK',
+          `Insufficient unexpired stock for ${prod.name}. Available quantity is less than ${qty}.`
+        );
+      }
     }
 
-    const grossPaise = Math.round(qty * batch.sellingPricePaise);
-    const cappedItemDisc = Math.min(itemDisc, grossPaise);
-    const afterItemDisc = Math.max(0, grossPaise - cappedItemDisc);
+    let discountAllocated = 0;
+    for (let allocationIndex = 0; allocationIndex < allocations.length; allocationIndex++) {
+      const allocation = allocations[allocationIndex];
+      const batch = allocation.batch;
+      const allocationQty = allocation.qty;
+      const grossPaise = Math.round(allocationQty * batch.sellingPricePaise);
+      const proportionalDisc = allocationIndex === allocations.length - 1
+        ? itemDisc - discountAllocated
+        : Math.round(itemDisc * allocationQty / qty);
+      const cappedItemDisc = Math.min(
+        Math.max(0, proportionalDisc),
+        grossPaise
+      );
+      discountAllocated += cappedItemDisc;
+      const afterItemDisc = Math.max(0, grossPaise - cappedItemDisc);
 
-    itemDiscountSum += cappedItemDisc;
+      itemDiscountSum += cappedItemDisc;
 
-    drafts.push({
-      productId,
-      batchId,
-      productName: prod.name,
-      batchCode: batch.batchCode,
-      hsnCode: prod.hsn_code,
-      unit: prod.unit,
-      qty,
-      mrpPaise: batch.mrpPaise,
-      unitPricePaise: batch.sellingPricePaise,
-      gstRatePercent: Number(prod.gst_rate_percent),
-      taxInclusive: Number(prod.tax_inclusive) === 1,
-      grossPaise,
-      itemDiscountPaise: cappedItemDisc,
-      afterItemDiscountPaise: afterItemDisc,
-    });
+      drafts.push({
+        productId,
+        batchId: batch.id,
+        productName: prod.name,
+        batchCode: batch.batchCode,
+        hsnCode: prod.hsn_code,
+        unit: prod.unit,
+        qty: allocationQty,
+        mrpPaise: batch.mrpPaise,
+        unitPricePaise: batch.sellingPricePaise,
+        gstRatePercent: Number(prod.gst_rate_percent),
+        taxInclusive: Number(prod.tax_inclusive) === 1,
+        grossPaise,
+        itemDiscountPaise: cappedItemDisc,
+        afterItemDiscountPaise: afterItemDisc,
+      });
+    }
   }
 
   const billDiscountAllocations = allocateBillDiscountProportionally(
@@ -539,11 +596,12 @@ export function createSale(input: CreateSaleInput): SaleRecord {
 
 function mapSaleRow(
   db: Database.Database,
-  r: Record<string, unknown>
+  r: Record<string, unknown>,
+  loadedItemRows?: Array<Record<string, unknown>>
 ): SaleRecord {
   const saleId = Number(r.id);
 
-  const itemRows = db
+  const itemRows = loadedItemRows ?? db
     .prepare('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC')
     .all(saleId) as Array<Record<string, unknown>>;
 
@@ -597,6 +655,37 @@ function mapSaleRow(
       : null,
     createdAt: String(r.created_at),
   };
+}
+
+function mapSaleRows(
+  db: Database.Database,
+  rows: Array<Record<string, unknown>>
+): SaleRecord[] {
+  const itemsBySale = new Map<number, Array<Record<string, unknown>>>();
+
+  for (let offset = 0; offset < rows.length; offset += 500) {
+    const ids = rows.slice(offset, offset + 500).map((row) => Number(row.id));
+    if (ids.length === 0) continue;
+
+    const itemRows = db
+      .prepare(`
+        SELECT * FROM sale_items
+        WHERE sale_id IN (${ids.map(() => '?').join(',')})
+        ORDER BY sale_id ASC, id ASC
+      `)
+      .all(...ids) as Array<Record<string, unknown>>;
+
+    for (const item of itemRows) {
+      const saleId = Number(item.sale_id);
+      const grouped = itemsBySale.get(saleId);
+      if (grouped) grouped.push(item);
+      else itemsBySale.set(saleId, [item]);
+    }
+  }
+
+  return rows.map((row) =>
+    mapSaleRow(db, row, itemsBySale.get(Number(row.id)) ?? [])
+  );
 }
 
 export function getSaleById(id: number): SaleRecord {
@@ -721,7 +810,7 @@ export function listSales(filter: SalesListFilter = {}): SaleRecord[] {
     )
     .all(...params, limit) as Array<Record<string, unknown>>;
 
-  return rows.map((r) => mapSaleRow(db, r));
+  return mapSaleRows(db, rows);
 }
 
 /**
@@ -740,5 +829,5 @@ export function listSalesForReport(
     )
     .all(...params) as Array<Record<string, unknown>>;
 
-  return rows.map((r) => mapSaleRow(db, r));
+  return mapSaleRows(db, rows);
 }

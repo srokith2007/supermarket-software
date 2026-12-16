@@ -18,6 +18,17 @@ import type {
   ScaleReading,
 } from '@shared/types';
 
+const DEFAULT_SCALE_CONFIG: ScaleConfig = {
+  enabled: false,
+  path: '',
+  baudRate: 9600,
+  dataBits: 8,
+  stopBits: 1,
+  parity: 'none',
+  maxCapacityKg: 30,
+  format: 'unit-suffix',
+};
+
 interface SettingsBackupProps {
   settings: StoreSettings;
   onSettingsUpdated: (next: StoreSettings) => void;
@@ -36,25 +47,33 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
   const [exportingLogs, setExportingLogs] = useState(false);
 
   const [scalePorts, setScalePorts] = useState<ScalePortInfo[]>([]);
-  const [scaleConfig, setScaleConfig] = useState<ScaleConfig>({
-    path: '',
-    baudRate: 9600,
-    dataBits: 8,
-    stopBits: 1,
-    parity: 'none',
-    maxCapacityKg: 30,
-  });
+  const [scaleConfig, setScaleConfig] = useState<ScaleConfig>(
+    settings.scaleConfig ?? DEFAULT_SCALE_CONFIG
+  );
   const [scaleConnected, setScaleConnected] = useState(false);
   const [scaleReading, setScaleReading] = useState<ScaleReading | null>(null);
   const [scaleStatus, setScaleStatus] = useState('Disconnected');
 
   useEffect(() => {
     setForm(settings);
+    setScaleConfig(settings.scaleConfig ?? DEFAULT_SCALE_CONFIG);
   }, [settings]);
 
   useEffect(() => {
-    const unsubscribe = api.weighing.onReading((reading) => {
-      setScaleReading(reading);
+    const unsubscribe = api.weighing.onReading((event) => {
+      if (event.type === 'reading') {
+        setScaleReading(event.reading);
+      } else {
+        setScaleStatus(event.status);
+        setScaleConnected(event.connected);
+        if (
+          !event.connected ||
+          event.status.startsWith('Invalid scale') ||
+          event.status.startsWith('Scale error')
+        ) {
+          setScaleReading(null);
+        }
+      }
     });
 
     return unsubscribe;
@@ -63,6 +82,35 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
   const loadBackups = async () => {
     try {
       setBackups(unwrap(await api.backup.list()));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const handleScaleTest = async () => {
+    if (!scaleConfig.path) {
+      setError('Select a COM port first.');
+      return;
+    }
+
+    setError(null);
+    setScaleStatus('Testing serial output...');
+    try {
+      unwrap(await api.weighing.testConnection(scaleConfig));
+      setScaleStatus('Test passed - valid scale data received.');
+    } catch (e) {
+      setScaleStatus('Test failed');
+      setError((e as Error).message);
+    }
+  };
+
+  const handleSaveScaleSettings = async () => {
+    setError(null);
+    setStatus(null);
+    try {
+      const updated = unwrap(await api.settings.update({ scaleConfig }));
+      onSettingsUpdated(updated);
+      setStatus('RS232 scale settings saved.');
     } catch (e) {
       setError((e as Error).message);
     }
@@ -78,6 +126,11 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
   };
 
   const handleScaleConnect = async () => {
+    if (!scaleConfig.enabled) {
+      setError('Enable RS232 integration before connecting.');
+      return;
+    }
+
     if (!scaleConfig.path) {
       setError('Select a COM port first.');
       return;
@@ -87,9 +140,9 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
     setScaleStatus('Connecting...');
 
     try {
-      unwrap(await api.weighing.connect(scaleConfig));
-      setScaleConnected(true);
-      setScaleStatus('Connected - waiting for scale data');
+      const result = unwrap(await api.weighing.connect(scaleConfig));
+      setScaleConnected(result.connected);
+      setScaleStatus(result.connected ? 'Connected - waiting for scale data' : 'Disconnected');
     } catch (e) {
       setScaleConnected(false);
       setScaleStatus('Connection failed');
@@ -120,7 +173,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
         setScaleConnected(connected);
         setScaleStatus(connected ? 'Connected' : 'Disconnected');
       })
-      .catch(() => {});
+      .catch((e) => setError((e as Error).message));
   }, []);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -384,10 +437,23 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
           </span>
         </div>
 
+        <label className="flex items-center gap-2 font-medium">
+          <input
+            type="checkbox"
+            checked={scaleConfig.enabled}
+            disabled={scaleConnected}
+            onChange={(e) =>
+              setScaleConfig({ ...scaleConfig, enabled: e.target.checked })
+            }
+          />
+          Enable optional RS232 scale integration
+        </label>
+
         <div>
           <label className="block font-medium mb-1">COM Port</label>
           <div className="flex gap-2">
             <select
+              aria-label="Scale COM port"
               value={scaleConfig.path}
               onChange={(e) => setScaleConfig({ ...scaleConfig, path: e.target.value })}
               className="flex-1 px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
@@ -414,6 +480,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
           <div>
             <label className="block font-medium mb-1">Baud Rate</label>
             <select
+              aria-label="Scale baud rate"
               value={scaleConfig.baudRate}
               onChange={(e) => setScaleConfig({ ...scaleConfig, baudRate: Number(e.target.value) })}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
@@ -426,6 +493,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
           <div>
             <label className="block font-medium mb-1">Data Bits</label>
             <select
+              aria-label="Scale data bits"
               value={scaleConfig.dataBits}
               onChange={(e) => setScaleConfig({ ...scaleConfig, dataBits: Number(e.target.value) as 7 | 8 })}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
@@ -437,6 +505,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
           <div>
             <label className="block font-medium mb-1">Stop Bits</label>
             <select
+              aria-label="Scale stop bits"
               value={scaleConfig.stopBits}
               onChange={(e) => setScaleConfig({ ...scaleConfig, stopBits: Number(e.target.value) as 1 | 2 })}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
@@ -448,6 +517,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
           <div>
             <label className="block font-medium mb-1">Parity</label>
             <select
+              aria-label="Scale parity"
               value={scaleConfig.parity}
               onChange={(e) => setScaleConfig({ ...scaleConfig, parity: e.target.value as ScaleConfig['parity'] })}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
@@ -460,6 +530,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
           <div>
             <label className="block font-medium mb-1">Maximum Capacity</label>
             <select
+              aria-label="Scale maximum capacity"
               value={scaleConfig.maxCapacityKg}
               onChange={(e) => setScaleConfig({ ...scaleConfig, maxCapacityKg: Number(e.target.value) as 20 | 30 })}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
@@ -468,19 +539,45 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
               <option value={30}>30 kg</option>
             </select>
           </div>
+          <div>
+            <label className="block font-medium mb-1">Output Format</label>
+            <select
+              aria-label="Scale output format"
+              value={scaleConfig.format}
+              onChange={(e) =>
+                setScaleConfig({
+                  ...scaleConfig,
+                  format: e.target.value as ScaleConfig['format'],
+                })
+              }
+              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+            >
+              <option value="unit-suffix">Number with g/kg suffix</option>
+              <option value="status-prefixed">ST/US status-prefixed number</option>
+            </select>
+          </div>
         </div>
 
         <p className="text-amber-700">
-          Serial settings are provisional. Confirm the correct baud rate, data bits,
-          parity, stop bits and output format with the scale manufacturer before using
-          this connection for billing.
+          Supported lines: “750 g” or “0.750 kg”. The status format also accepts
+          “ST,GS,0.750 kg” and “US,GS,0.750 kg”. Confirm your model's serial output
+          and framing with its manufacturer; no vendor-specific protocol is assumed.
+          Manual KG/gram entry remains available when this integration is off.
         </p>
 
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={handleScaleTest}
+            disabled={!scaleConfig.path || scaleConnected}
+            className="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 disabled:opacity-50 font-semibold"
+          >
+            Test Connection
+          </button>
+          <button
+            type="button"
             onClick={handleScaleConnect}
-            disabled={scaleConnected}
+            disabled={!scaleConfig.enabled || !scaleConfig.path || scaleConnected}
             className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold"
           >
             Connect Scale
@@ -492,6 +589,13 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
             className="px-4 py-2 rounded-lg border border-slate-300 hover:bg-slate-100 disabled:opacity-50 font-semibold"
           >
             Disconnect
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveScaleSettings}
+            className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold"
+          >
+            Save Scale Settings
           </button>
         </div>
 

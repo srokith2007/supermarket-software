@@ -320,6 +320,105 @@ function applyMigrations(db: Database.Database): void {
     'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
   ).run(7, 'digital_payment_method', new Date().toISOString());
 }
+
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 8').get()) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS product_drafts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        barcode TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'INCOMPLETE'
+          CHECK (status IN ('INCOMPLETE', 'ACTIVE')),
+        details_json TEXT,
+        product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(barcode)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_product_drafts_status
+      ON product_drafts(status, barcode);
+    `);
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(8, 'barcode_product_drafts', new Date().toISOString());
+  }
+
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 9').get()) {
+    const purchaseItemColumns = db
+      .prepare('PRAGMA table_info(purchase_items)')
+      .all() as Array<{ name: string }>;
+
+    if (!purchaseItemColumns.some((column) => column.name === 'supplier_batch_number')) {
+      db.exec(
+        'ALTER TABLE purchase_items ADD COLUMN supplier_batch_number TEXT'
+      );
+    }
+
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(9, 'supplier_printed_batch_number', new Date().toISOString());
+  }
+
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 10').get()) {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_batches_fifo
+      ON product_batches(product_id, is_active, expiry_date, created_at, id);
+
+      CREATE INDEX IF NOT EXISTS idx_stock_movements_batch
+      ON stock_movements(batch_id, product_id, ref_type, ref_id);
+
+      CREATE INDEX IF NOT EXISTS idx_purchase_items_purchase
+      ON purchase_items(purchase_id, product_id, batch_id);
+
+      CREATE INDEX IF NOT EXISTS idx_sale_items_sale_batch
+      ON sale_items(sale_id, product_id, batch_id);
+
+      CREATE INDEX IF NOT EXISTS idx_products_lookup
+      ON products(is_active, barcode, short_code, sku);
+    `);
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(10, 'inventory_fifo_and_lookup_indexes', new Date().toISOString());
+  }
+
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 11').get()) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS supplier_returns (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        return_number TEXT NOT NULL UNIQUE,
+        supplier_id INTEGER NOT NULL REFERENCES suppliers(id) ON DELETE RESTRICT,
+        supplier_credit_note_number TEXT,
+        notes TEXT,
+        total_paise INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS supplier_return_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier_return_id INTEGER NOT NULL REFERENCES supplier_returns(id) ON DELETE RESTRICT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        batch_id INTEGER NOT NULL REFERENCES product_batches(id) ON DELETE RESTRICT,
+        product_name TEXT NOT NULL,
+        batch_code TEXT NOT NULL,
+        supplier_batch_number TEXT,
+        returned_qty REAL NOT NULL,
+        unit_cost_paise INTEGER NOT NULL,
+        line_total_paise INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_supplier_returns_supplier_date
+      ON supplier_returns(supplier_id, created_at, id);
+
+      CREATE INDEX IF NOT EXISTS idx_supplier_return_items_batch
+      ON supplier_return_items(batch_id, supplier_return_id);
+
+      INSERT OR IGNORE INTO sequences (doc_type, prefix, next_number)
+      VALUES ('SUPPLIER_RETURN', 'RET-', 1);
+    `);
+    db.prepare(
+      'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(11, 'supplier_returns', new Date().toISOString());
+  }
 }
 
 /** Copies an existing installation once, before the account tables are added. */

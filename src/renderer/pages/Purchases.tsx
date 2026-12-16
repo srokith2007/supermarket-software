@@ -3,10 +3,16 @@ import React, { useEffect, useState } from 'react';
 import { Truck, Plus, Eye, Printer, X } from 'lucide-react';
 import { api, unwrap } from '../api';
 import { formatInrFromPaise, rupeesToPaise } from '../../../electron/services/money';
+import {
+  canProceedWithPurchasePricing,
+  purchasePriceWarningRequired,
+} from '@shared/purchasePricing';
 import type {
+  Product,
   PurchaseRecord,
   Supplier,
   SupplierProduct,
+  SupplierReturnRecord,
   StoreSettings,
 } from '@shared/types';
 
@@ -14,6 +20,7 @@ export const Purchases: React.FC = () => {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [supplierProducts, setSupplierProducts] = useState<SupplierProduct[]>([]);
   const [purchases, setPurchases] = useState<PurchaseRecord[]>([]);
+  const [supplierReturns, setSupplierReturns] = useState<SupplierReturnRecord[]>([]);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
 
   const [supplierId, setSupplierId] = useState<number>(0);
@@ -23,13 +30,16 @@ export const Purchases: React.FC = () => {
   const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState('');
   const [productId, setProductId] = useState<number>(0);
 
-  const [batchCode, setBatchCode] = useState('B-NEW');
-  const [mrpRupees, setMrpRupees] = useState('120');
-  const [purRateRupees, setPurRateRupees] = useState('95');
-  const [sellRupees, setSellRupees] = useState('112');
-  const [billedQty, setBilledQty] = useState('10');
-  const [freeQty, setFreeQty] = useState('1');
+  const [batchCode, setBatchCode] = useState('');
+  const [supplierBatchNumber, setSupplierBatchNumber] = useState('');
+  const [mrpRupees, setMrpRupees] = useState('');
+  const [purRateRupees, setPurRateRupees] = useState('');
+  const [sellRupees, setSellRupees] = useState('');
+  const [billedQty, setBilledQty] = useState('');
+  const [freeQty, setFreeQty] = useState('0');
   const [gstRate, setGstRate] = useState('5');
+  const [purchasePriceWarningAcknowledged, setPurchasePriceWarningAcknowledged] =
+    useState(false);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +50,20 @@ export const Purchases: React.FC = () => {
 
   const [supplierInvoiceEdit, setSupplierInvoiceEdit] = useState('');
   const [savingSupplierInvoice, setSavingSupplierInvoice] = useState(false);
+  const [returnSupplierId, setReturnSupplierId] = useState(0);
+  const [returnProductSearch, setReturnProductSearch] = useState('');
+  const [returnProductResults, setReturnProductResults] = useState<Product[]>([]);
+  const [returnProduct, setReturnProduct] = useState<Product | null>(null);
+  const [returnBatchId, setReturnBatchId] = useState(0);
+  const [returnQty, setReturnQty] = useState('');
+  const [returnCreditNote, setReturnCreditNote] = useState('');
+  const [returnNotes, setReturnNotes] = useState('');
+  const [savingReturn, setSavingReturn] = useState(false);
+  const returnSearchRequest = React.useRef(0);
+  const purchasePriceWarning = purchasePriceWarningRequired(
+    purRateRupees,
+    sellRupees
+  );
 
   const loadAll = async () => {
     try {
@@ -65,11 +89,24 @@ export const Purchases: React.FC = () => {
   
 const supplierProductsRequest = React.useRef(0);
 
+const resetPurchaseLineEntry = () => {
+  setBatchCode('');
+  setSupplierBatchNumber('');
+  setMrpRupees('');
+  setPurRateRupees('');
+  setSellRupees('');
+  setBilledQty('');
+  setFreeQty('0');
+  setGstRate('5');
+  setPurchasePriceWarningAcknowledged(false);
+};
+
 const loadSupplierProducts = async (id: number) => {
   const requestId = ++supplierProductsRequest.current;
 
   setSupplierProducts([]);
   setProductId(0);
+  resetPurchaseLineEntry();
   setError(null);
 
   if (!id) return;
@@ -82,19 +119,19 @@ const loadSupplierProducts = async (id: number) => {
 
     setSupplierProducts(linked);
 
-    if (linked.length > 0) {
-      setProductId(linked[0].productId);
-
-      if (linked[0].purchaseRatePaise !== null) {
-        setPurRateRupees(
-          (linked[0].purchaseRatePaise / 100).toFixed(2)
-        );
-      }
-    }
+    if (linked.length > 0) setProductId(linked[0].productId);
   } catch (e) {
     if (requestId === supplierProductsRequest.current) {
       setError((e as Error).message);
     }
+  }
+};
+
+const loadSupplierReturns = async () => {
+  try {
+    setSupplierReturns(unwrap(await api.supplierReturns.list(50)));
+  } catch (e) {
+    setError((e as Error).message);
   }
 };
   // Load suppliers, recent purchases and store settings when the screen opens.
@@ -106,6 +143,84 @@ const loadSupplierProducts = async (id: number) => {
   useEffect(() => {
     void loadSupplierProducts(supplierId);
   }, [supplierId]);
+
+  useEffect(() => {
+    void loadSupplierReturns();
+  }, []);
+
+  useEffect(() => {
+    const requestId = ++returnSearchRequest.current;
+    const query = returnProductSearch.trim();
+    if (!query || returnProduct) {
+      setReturnProductResults([]);
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const found = unwrap(await api.products.list(query));
+        if (requestId === returnSearchRequest.current) {
+          setReturnProductResults(found.slice(0, 20));
+        }
+      } catch (e) {
+        if (requestId === returnSearchRequest.current) {
+          setError((e as Error).message);
+        }
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [returnProductSearch, returnProduct]);
+
+  const handleRecordSupplierReturn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setMessage(null);
+
+    if (!returnSupplierId || !returnProduct || !returnBatchId) {
+      setError('Select a supplier, product and batch for the return.');
+      return;
+    }
+
+    const batch = returnProduct.batches.find((item) => item.id === returnBatchId);
+    const quantity = Number(returnQty);
+    if (
+      !batch ||
+      !Number.isFinite(quantity) ||
+      quantity <= 0 ||
+      quantity > batch.stockQty
+    ) {
+      setError('Return quantity must be greater than zero and no more than the selected batch stock.');
+      return;
+    }
+
+    setSavingReturn(true);
+    try {
+      const created = unwrap(await api.supplierReturns.create({
+        supplierId: returnSupplierId,
+        supplierCreditNoteNumber: returnCreditNote.trim() || null,
+        notes: returnNotes.trim() || null,
+        lines: [{
+          productId: returnProduct.id,
+          batchId: returnBatchId,
+          returnedQty: quantity,
+        }],
+      }));
+
+      setMessage(`Recorded supplier return ${created.returnNumber}. Batch stock was deducted.`);
+      setReturnProduct(null);
+      setReturnProductSearch('');
+      setReturnBatchId(0);
+      setReturnQty('');
+      setReturnCreditNote('');
+      setReturnNotes('');
+      await loadSupplierReturns();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSavingReturn(false);
+    }
+  };
+
   const handleRecordPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -113,6 +228,15 @@ const loadSupplierProducts = async (id: number) => {
 
     if (!supplierId || !productId || supplierProducts.length === 0) {
       setError('Select a supplier with at least one linked product.');
+      return;
+    }
+
+    if (!canProceedWithPurchasePricing(
+      purRateRupees,
+      sellRupees,
+      purchasePriceWarningAcknowledged
+    )) {
+      setError('Acknowledge the purchase-rate warning before saving.');
       return;
     }
 
@@ -126,6 +250,7 @@ const loadSupplierProducts = async (id: number) => {
             {
               productId,
               batchCode,
+              supplierBatchNumber: supplierBatchNumber.trim() || null,
               mrpPaise: rupeesToPaise(Number(mrpRupees) || 0),
               purchaseRatePaise: rupeesToPaise(Number(purRateRupees) || 0),
               sellingPricePaise: rupeesToPaise(Number(sellRupees) || 0),
@@ -143,6 +268,13 @@ const loadSupplierProducts = async (id: number) => {
       );
 
       setSupplierInvoiceNumber('');
+      setSupplierBatchNumber('');
+      setMrpRupees('');
+      setPurRateRupees('');
+      setSellRupees('');
+      setBilledQty('');
+      setFreeQty('0');
+      setPurchasePriceWarningAcknowledged(false);
       await loadAll();
     } catch (e) {
       setError((e as Error).message);
@@ -262,6 +394,7 @@ const loadSupplierProducts = async (id: number) => {
           <div>
             <label className="block font-medium mb-1">Supplier</label>
             <select
+              aria-label="Supplier"
               value={supplierId}
               onChange={(e) => setSupplierId(Number(e.target.value))}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
@@ -302,23 +435,12 @@ const loadSupplierProducts = async (id: number) => {
           <div>
             <label className="block font-medium mb-1">Product</label>
             <select
+              aria-label="Product"
               value={productId}
               onChange={(e) => {
                 const id = Number(e.target.value);
                 setProductId(id);
-
-                const selected = supplierProducts.find(
-                  (p) => p.productId === id
-                );
-
-                if (
-                  selected?.purchaseRatePaise !== null &&
-                  selected?.purchaseRatePaise !== undefined
-                ) {
-                  setPurRateRupees(
-                    (selected.purchaseRatePaise / 100).toFixed(2)
-                  );
-                }
+                resetPurchaseLineEntry();
               }}
               disabled={supplierProducts.length === 0}
               className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100"
@@ -344,20 +466,34 @@ const loadSupplierProducts = async (id: number) => {
 
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 tabular-nums">
           <div>
-            <label className="block font-medium mb-1">Batch Code</label>
+            <label className="block font-medium mb-1">Internal Batch</label>
             <input
-              value={batchCode}
-              onChange={(e) => setBatchCode(e.target.value)}
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono"
+              value="Auto B-XX"
+              readOnly
+              className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-slate-50 font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block font-medium mb-1">Supplier Batch No.</label>
+            <input
+              value={supplierBatchNumber}
+              onChange={(e) => setSupplierBatchNumber(e.target.value)}
+              placeholder="Optional"
+              className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
             />
           </div>
 
           <div>
             <label className="block font-medium mb-1">Billed Qty</label>
             <input
+              aria-label="Billed quantity"
               type="number"
-              step="0.01"
+              step="0.001"
+              min="0.001"
+              required
               value={billedQty}
+              placeholder="Enter billed quantity"
               onChange={(e) => setBilledQty(e.target.value)}
               className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
             />
@@ -366,8 +502,10 @@ const loadSupplierProducts = async (id: number) => {
           <div>
             <label className="block font-medium mb-1">Free Qty</label>
             <input
+              aria-label="Free quantity"
               type="number"
-              step="0.01"
+              step="0.001"
+              min="0"
               value={freeQty}
               onChange={(e) => setFreeQty(e.target.value)}
               className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
@@ -379,8 +517,14 @@ const loadSupplierProducts = async (id: number) => {
             <input
               type="number"
               step="0.01"
+              min="0.01"
+              required
               value={purRateRupees}
-              onChange={(e) => setPurRateRupees(e.target.value)}
+              placeholder="Enter purchase rate"
+              onChange={(e) => {
+                setPurRateRupees(e.target.value);
+                setPurchasePriceWarningAcknowledged(false);
+              }}
               className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
             />
           </div>
@@ -390,7 +534,10 @@ const loadSupplierProducts = async (id: number) => {
             <input
               type="number"
               step="0.01"
+              min="0.01"
+              required
               value={mrpRupees}
+              placeholder="Enter MRP"
               onChange={(e) => setMrpRupees(e.target.value)}
               className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
             />
@@ -401,8 +548,14 @@ const loadSupplierProducts = async (id: number) => {
             <input
               type="number"
               step="0.01"
+              min="0.01"
+              required
               value={sellRupees}
-              onChange={(e) => setSellRupees(e.target.value)}
+              placeholder="Enter selling price"
+              onChange={(e) => {
+                setSellRupees(e.target.value);
+                setPurchasePriceWarningAcknowledged(false);
+              }}
               className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
             />
           </div>
@@ -422,6 +575,25 @@ const loadSupplierProducts = async (id: number) => {
             </select>
           </div>
         </div>
+
+        {purchasePriceWarning && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800">
+            <p>
+              Warning: purchase rate is higher than selling price. Verify the
+              prices before proceeding.
+            </p>
+            <label className="mt-2 inline-flex items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                checked={purchasePriceWarningAcknowledged}
+                onChange={(e) =>
+                  setPurchasePriceWarningAcknowledged(e.target.checked)
+                }
+              />
+              I have reviewed these prices and want to continue.
+            </label>
+            </div>
+          )}
 
         <div className="flex justify-end pt-1">
           <button
@@ -501,6 +673,173 @@ const loadSupplierProducts = async (id: number) => {
           </table>
         </div>
       </div>
+
+      <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-4">
+        <div>
+          <h2 className="text-sm font-bold text-slate-900">Supplier Returns</h2>
+          <p className="text-xs text-slate-500 mt-1">
+            Returns are linked to the supplier purchase and exact stock batch. Quantity and available stock are checked before saving.
+          </p>
+        </div>
+
+        <form onSubmit={handleRecordSupplierReturn} className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="block font-medium mb-1">Return supplier</label>
+            <select
+              aria-label="Return supplier"
+              required
+              value={returnSupplierId}
+              onChange={(e) => setReturnSupplierId(Number(e.target.value))}
+              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+            >
+              <option value={0}>Select supplier</option>
+              {suppliers.map((supplier) => (
+                <option key={supplier.id} value={supplier.id}>{supplier.name}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-2 relative">
+            <label className="block font-medium mb-1">Return product</label>
+            <input
+              aria-label="Return product search"
+              value={returnProductSearch}
+              onChange={(e) => {
+                setReturnProductSearch(e.target.value);
+                setReturnProduct(null);
+                setReturnBatchId(0);
+              }}
+              placeholder="Search product name, SKU or barcode"
+              className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+            />
+            {returnProductResults.length > 0 && (
+              <div className="absolute z-10 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border bg-white shadow-lg">
+                {returnProductResults.map((product) => (
+                  <button
+                    key={product.id}
+                    type="button"
+                    onClick={() => {
+                      setReturnProduct(product);
+                      setReturnProductSearch(`${product.name} (${product.sku || ''})`);
+                      setReturnBatchId(0);
+                      setReturnQty('');
+                    }}
+                    className="block w-full text-left px-3 py-2 hover:bg-emerald-50"
+                  >
+                    {product.name} ({product.sku || 'No SKU'})
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {returnProduct && (
+            <>
+              <div>
+                <label className="block font-medium mb-1">Return batch</label>
+                <select
+                  aria-label="Return batch"
+                  required
+                  value={returnBatchId}
+                  onChange={(e) => setReturnBatchId(Number(e.target.value))}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                >
+                  <option value={0}>Select stocked batch</option>
+                  {returnProduct.batches.filter((batch) => batch.stockQty > 0).map((batch) => (
+                    <option key={batch.id} value={batch.id}>
+                      {batch.batchCode} — {batch.stockQty} {returnProduct.unit}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium mb-1">Return quantity</label>
+                <input
+                  aria-label="Return quantity"
+                  type="number"
+                  min="0.001"
+                  step="0.001"
+                  max={returnProduct.batches.find((batch) => batch.id === returnBatchId)?.stockQty}
+                  required
+                  value={returnQty}
+                  onChange={(e) => setReturnQty(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium mb-1">Supplier credit note number</label>
+                <input
+                  aria-label="Supplier credit note number"
+                  maxLength={100}
+                  value={returnCreditNote}
+                  onChange={(e) => setReturnCreditNote(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="md:col-span-2">
+                <label className="block font-medium mb-1">Return notes</label>
+                <input
+                  aria-label="Supplier return notes"
+                  maxLength={500}
+                  value={returnNotes}
+                  onChange={(e) => setReturnNotes(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="md:col-span-3 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingReturn || !returnSupplierId || !returnBatchId}
+                  className="px-4 py-2 rounded-lg bg-amber-600 text-white font-semibold disabled:opacity-50"
+                >
+                  {savingReturn ? 'Recording Return...' : 'Record Supplier Return'}
+                </button>
+              </div>
+            </>
+          )}
+        </form>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs tabular-nums">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500">
+                <th className="py-2 pr-3">Return # / Date</th>
+                <th className="py-2 pr-3">Supplier / Credit Note</th>
+                <th className="py-2 pr-3">Product / Batch</th>
+                <th className="py-2 pr-3 text-right">Qty</th>
+                <th className="py-2 text-right">Return Cost</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {supplierReturns.flatMap((record) => record.lines.map((line) => (
+                <tr key={`${record.id}-${line.id}`}>
+                  <td className="py-2 pr-3">
+                    <span className="font-mono font-semibold">{record.returnNumber}</span>
+                    <span className="block text-slate-500">{record.createdAt.slice(0, 10)}</span>
+                  </td>
+                  <td className="py-2 pr-3">
+                    {record.supplierName}
+                    <span className="block text-slate-500">{record.supplierCreditNoteNumber || '—'}</span>
+                  </td>
+                  <td className="py-2 pr-3">
+                    {line.productName}
+                    <span className="block text-slate-500">{line.batchCode}</span>
+                  </td>
+                  <td className="py-2 pr-3 text-right">{line.returnedQty}</td>
+                  <td className="py-2 text-right font-semibold">{formatInrFromPaise(line.lineTotalPaise)}</td>
+                </tr>
+              )))}
+              {supplierReturns.length === 0 && (
+                <tr><td colSpan={5} className="py-5 text-center text-slate-400">No supplier returns recorded.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {selectedPurchase && (
         <div className="fixed inset-0 z-50 bg-black/50 overflow-y-auto p-4">

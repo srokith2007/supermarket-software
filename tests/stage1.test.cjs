@@ -19,6 +19,8 @@ const { IPC } = require(path.join(out, 'src/shared/channels'));
 const pin = get('services/security');
 const settings = get('services/settingsService');
 const products = get('services/productService');
+const purchases = get('services/purchaseService');
+const sales = get('services/salesService');
 const owner = { email: 'owner@shop.in', name: 'Owner', password: 'owner-pass-1' };
 const staff = { email: 'staff@shop.in', name: 'Staff', password: 'staff-pass-1' };
 let codes;
@@ -145,4 +147,182 @@ test('restoring an old backup keeps current accounts', async () => {
   await backup.restoreBackupFile(old);
   assert.deepEqual(getDb().prepare('SELECT * FROM users ORDER BY id').all(), before);
   assert.ok(getDb().prepare('SELECT COUNT(*) c FROM recovery_codes').get().c > 0);
+});
+
+test('barcode drafts are isolated, deduplicated and activate once', () => {
+  const first = products.ensureBarcodeDraft('NEW-BARCODE-001');
+  const repeated = products.ensureBarcodeDraft('NEW-BARCODE-001');
+  assert.equal(first.id, repeated.id);
+
+  const db = getDb();
+  assert.equal(db.prepare("SELECT COUNT(*) c FROM product_drafts WHERE barcode = 'NEW-BARCODE-001'").get().c, 1);
+  assert.equal(products.lookupProductsByCode('NEW-BARCODE-001').length, 0);
+
+  const draftInput = {
+    sku: 'DRAFT-001',
+    barcode: 'NEW-BARCODE-001',
+    name: 'Draft Activated Product',
+    category: 'General',
+    unit: 'PCS',
+    gstRatePercent: 5,
+    taxInclusive: true,
+    hsnCode: '1905',
+    reorderLevel: 10,
+  };
+  const activated = products.saveBarcodeDraft(first.id, draftInput);
+  assert.equal(activated.barcode, 'NEW-BARCODE-001');
+  assert.equal(products.lookupProductsByCode('NEW-BARCODE-001').length, 1);
+  assert.equal(db.prepare("SELECT status FROM product_drafts WHERE id = ?").get(first.id).status, 'ACTIVE');
+  assert.throws(() => products.saveBarcodeDraft(first.id, draftInput), /already activated/i);
+});
+
+test('existing barcode resolves without creating a draft', () => {
+  const result = products.ensureBarcodeDraft('NEW-BARCODE-001');
+  assert.equal(result.name, 'Draft Activated Product');
+  assert.equal(getDb().prepare("SELECT COUNT(*) c FROM product_drafts WHERE barcode = 'NEW-BARCODE-001'").get().c, 1);
+});
+
+test('purchase creates brand-new batch and uses billed quantity for cost', () => {
+  const db = getDb();
+  const supplierId = db.prepare(
+    "INSERT INTO suppliers (name, state_code, is_active, created_at) VALUES ('Part6 Supplier', '33', 1, 'now')"
+  ).run().lastInsertRowid;
+
+  const product = products.saveProduct({
+    sku: 'PURCHASE-TEST',
+    barcode: 'PURCHASE-BAR',
+    name: 'Purchase Test Product',
+    category: 'General',
+    unit: 'PCS',
+    gstRatePercent: 5,
+    taxInclusive: true,
+    hsnCode: '1905',
+    reorderLevel: 1,
+  });
+
+  db.prepare(`
+    INSERT INTO supplier_products (supplier_id, product_id, purchase_rate_paise, created_at, updated_at)
+    VALUES (?, ?, NULL, 'now', 'now')
+  `).run(supplierId, product.id);
+
+  const beforeBatches = db.prepare(
+    'SELECT COUNT(*) c FROM product_batches WHERE product_id = ?'
+  ).get(product.id).c;
+
+  const purchase = purchases.createPurchase({
+    supplierId: Number(supplierId),
+    invoiceDate: '2026-12-16',
+    supplierInvoiceNumber: 'SUP-INV-001',
+    lines: [{
+      productId: product.id,
+      batchCode: '',
+      supplierBatchNumber: 'SUPPLIED-X',
+      mrpPaise: 10000,
+      purchaseRatePaise: 8000,
+      sellingPricePaise: 12000,
+      billedQty: 10,
+      freeQty: 2,
+      gstRatePercent: 5,
+      taxInclusive: true,
+    }],
+  });
+
+  assert.equal(purchase.lines.length, 1);
+  assert.equal(purchase.lines[0].supplierBatchNumber, 'SUPPLIED-X');
+  assert.equal(purchase.lines[0].batchCode, 'B-01');
+  assert.equal(purchase.lines[0].billedQty, 10);
+  assert.equal(purchase.lines[0].freeQty, 2);
+  assert.equal(purchase.totalPaise, 80000);
+
+  const afterCount = db.prepare(
+    'SELECT COUNT(*) c FROM product_batches WHERE product_id = ?'
+  ).get(product.id).c;
+  assert.equal(afterCount, beforeBatches + 1);
+
+  const newBatch = db.prepare(
+    'SELECT * FROM product_batches WHERE id = ?'
+  ).get(purchase.lines[0].batchId);
+  assert.equal(newBatch.stock_qty, 12);
+  assert.equal(
+    db.prepare('SELECT COALESCE(SUM(stock_qty), 0) s FROM product_batches WHERE product_id = ?')
+      .get(product.id).s,
+    12
+  );
+});
+
+test('quantities reject more than three decimal places', () => {
+  assert.throws(
+    () => sales.previewSale({
+      items: [{ productId: 1, batchId: 1, qty: 1.1234 }],
+    }),
+    /3 decimal places/
+  );
+});
+
+test('FIFO allocation excludes expired and cancelled sale restores exact batch', () => {
+  const db = getDb();
+  const product = products.saveProduct({
+    sku: 'FIFO-TEST',
+    barcode: 'FIFO-BAR',
+    name: 'FIFO Test Product',
+    category: 'General',
+    unit: 'PCS',
+    gstRatePercent: 5,
+    taxInclusive: true,
+    hsnCode: '1905',
+    reorderLevel: 1,
+  });
+
+  const now = new Date().toISOString();
+  const first = db.prepare(`
+    INSERT INTO product_batches
+      (product_id, batch_code, mrp_paise, purchase_rate_paise, selling_price_paise, stock_qty, expiry_date, is_active, created_at)
+    VALUES (?, 'B-01', 10000, 7000, 9000, 1.5, NULL, 1, ?)
+  `).run(product.id, '2026-01-01T00:00:00.000Z');
+  const firstId = Number(first.lastInsertRowid);
+
+  db.prepare(`
+    INSERT INTO product_batches
+      (product_id, batch_code, mrp_paise, purchase_rate_paise, selling_price_paise, stock_qty, expiry_date, is_active, created_at)
+    VALUES (?, 'B-02', 10000, 7000, 9000, 2, '2026-12-15', 1, ?)
+  `).run(product.id, now);
+
+  const second = db.prepare(`
+    INSERT INTO product_batches
+      (product_id, batch_code, mrp_paise, purchase_rate_paise, selling_price_paise, stock_qty, expiry_date, is_active, created_at)
+    VALUES (?, 'B-03', 10000, 7000, 9000, 5, NULL, 1, ?)
+  `).run(product.id, '2026-12-16T00:00:00.000Z');
+  const thirdId = Number(second.lastInsertRowid);
+
+  const preview = sales.previewSale({
+    items: [{ productId: product.id, batchId: 0, qty: 2.25 }],
+  });
+  assert.equal(preview.lines[0].batchId, firstId);
+  assert.equal(preview.lines[0].qty, 1.5);
+  assert.equal(preview.lines[1].batchId, thirdId);
+  assert.equal(preview.lines[1].qty, 0.75);
+
+  const sale = sales.createSale({
+    items: [{ productId: product.id, batchId: 0, qty: 2.25 }],
+    customerName: 'FIFO Customer',
+    paymentMode: 'CASH',
+    cashAmountPaise: preview.grandTotalPaise,
+  });
+
+  assert.equal(sale.lines[0].batchId, firstId);
+  assert.equal(sale.lines[0].qty, 1.5);
+  assert.equal(sale.lines[1].batchId, thirdId);
+  assert.equal(sale.lines[1].qty, 0.75);
+  const filtered = sales.listSales({
+    search: 'FIFO Customer',
+    customerType: 'REGISTERED',
+    paymentMode: 'CASH',
+    status: 'COMPLETED',
+  });
+  assert.ok(filtered.some((row) => row.id === sale.id));
+
+  const cancelled = sales.cancelSale(sale.id, 'Test batch-accurate return');
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(firstId).stock_qty, 1.5);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(thirdId).stock_qty, 5);
 });

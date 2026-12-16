@@ -82,6 +82,8 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   const cartLengthRef = useRef(cart.length);
   const handleCheckoutRef = useRef<() => void>(() => {});
   const previewRequestRef = useRef(0);
+  const productSearchRequestRef = useRef(0);
+  const previousProductSearchRef = useRef('');
   const previousPreviewInputRef = useRef<string | null>(null);
   const previousGrandTotalRef = useRef<number | null>(null);
   const cashReceivedInputRef = useRef<HTMLInputElement>(null);
@@ -90,12 +92,17 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   cashRupeesRef.current = cashRupees;
   cartLengthRef.current = cart.length;
 
-  const loadProducts = async (q?: string) => {
+  const loadProducts = async (q?: string, requestId?: number) => {
+    const activeRequestId = requestId ?? ++productSearchRequestRef.current;
     try {
-      const list = unwrap(await api.products.list(q));
-      setProducts(list.filter((p) => p.isActive));
+      const list = unwrap(await api.products.list(q, true));
+      if (activeRequestId === productSearchRequestRef.current) {
+        setProducts(list.filter((p) => p.isActive));
+      }
     } catch (err) {
-      setErrorBanner((err as Error).message);
+      if (activeRequestId === productSearchRequestRef.current) {
+        setErrorBanner((err as Error).message);
+      }
     }
   };
 
@@ -388,7 +395,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       return;
     }
 
-    addBatchToCart(product, chosen);
+    addBatchToCart(product, { ...chosen, id: 0, batchCode: 'FIFO' });
   };
 
   const handleScanCode = async (code: string) => {
@@ -436,6 +443,23 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
     void loadProducts();
     void loadHeldBills();
   }, []);
+
+  useEffect(() => {
+    const query = searchQuery.trim();
+    if (!query && !previousProductSearchRef.current) return;
+
+    previousProductSearchRef.current = query;
+    const requestId = ++productSearchRequestRef.current;
+    if (!query) {
+      void loadProducts(undefined, requestId);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void loadProducts(query, requestId);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -559,6 +583,8 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
           customerStateCode: settings.stateCode,
         });
 
+        if (previousPreviewInputRef.current === inputKey) return;
+
         const res = unwrap(
           await api.sales.preview({
             items: cart.map((c) => ({
@@ -591,11 +617,12 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
       }
     };
 
-    void runPreview();
+    const timer = window.setTimeout(() => void runPreview(), 120);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [cart, billDiscountRupees, paymentMode, settings.stateCode]);
+  }, [cart, billDiscountRupees, settings.stateCode]);
 
   const updateCartQty = (key: string, delta: number) => {
     setCart((prev) =>

@@ -1,21 +1,7 @@
 
 import { SerialPort } from 'serialport';
-
-export interface ScaleConfig {
-  path: string;
-  baudRate: number;
-  dataBits: 7 | 8;
-  stopBits: 1 | 2;
-  parity: 'none' | 'even' | 'odd';
-  maxCapacityKg: 20 | 30;
-}
-
-export interface ScaleReading {
-  weightGrams: number;
-  weightKg: number;
-  stable: boolean;
-  timestamp: number;
-}
+import type { ScaleConfig, ScaleReading } from '../../src/shared/types';
+import { createStableWeightTracker, parseScaleLine as parseSerialLine } from './scaleProtocol';
 
 type ReadingCallback = (reading: ScaleReading) => void;
 type StatusCallback = (status: string) => void;
@@ -25,12 +11,18 @@ let buffer = '';
 let onReading: ReadingCallback | null = null;
 let onStatus: StatusCallback | null = null;
 let config: ScaleConfig | null = null;
+let isStable: (weightGrams: number, stableHint?: boolean | null) => boolean =
+  createStableWeightTracker();
 
 const ALLOWED_BAUD_RATES = new Set([
   1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200,
 ]);
 
 function validateConfig(settings: ScaleConfig): void {
+  if (typeof settings.enabled !== 'boolean') {
+    throw new Error('Enable or disable the RS232 integration in scale settings.');
+  }
+
   if (!settings.path?.trim()) {
     throw new Error('Select a COM port.');
   }
@@ -54,6 +46,10 @@ function validateConfig(settings: ScaleConfig): void {
   if (![20, 30].includes(settings.maxCapacityKg)) {
     throw new Error('Invalid maximum capacity.');
   }
+
+  if (!['unit-suffix', 'status-prefixed'].includes(settings.format)) {
+    throw new Error('Select a supported scale output format.');
+  }
 }
 
 export async function getAvailablePorts() {
@@ -65,16 +61,21 @@ export async function connectScale(
   readingCallback: ReadingCallback,
   statusCallback: StatusCallback
 ): Promise<void> {
+  if (!settings.enabled) {
+    throw new Error('Enable RS232 integration before connecting.');
+  }
+
   if (port) {
     throw new Error('A weighing machine connection is already active.');
   }
 
   validateConfig(settings);
 
-  config = settings;
+  config = { ...settings };
   onReading = readingCallback;
   onStatus = statusCallback;
   buffer = '';
+  isStable = createStableWeightTracker();
 
   const newPort = new SerialPort({
     path: settings.path,
@@ -101,7 +102,7 @@ export async function connectScale(
 
     for (const line of lines) {
       const trimmed = line.trim();
-      if (trimmed) parseScaleLine(trimmed);
+      if (trimmed) publishScaleLine(trimmed);
     }
   });
 
@@ -116,6 +117,7 @@ export async function connectScale(
       port = null;
       config = null;
       buffer = '';
+      isStable = createStableWeightTracker();
       onStatus?.('Disconnected');
     }
   });
@@ -126,6 +128,7 @@ export async function connectScale(
         if (port === newPort) port = null;
         config = null;
         buffer = '';
+        isStable = createStableWeightTracker();
         reject(error);
         return;
       }
@@ -141,35 +144,94 @@ export async function connectScale(
   });
 }
 
-function parseScaleLine(line: string): void {
+function isValidWeight(weightGrams: number, settings: ScaleConfig): boolean {
+  return Number.isFinite(weightGrams) &&
+    weightGrams >= 1 &&
+    Math.abs(weightGrams - Math.round(weightGrams)) < 0.000001 &&
+    weightGrams <= settings.maxCapacityKg * 1000;
+}
+
+function publishScaleLine(line: string): void {
   if (!config) return;
 
-  // Provisional parser. Not verified against ATMA hardware.
-  const match = line.match(/^([+-]?\d+(?:\.\d+)?)\s*(kg|g)$/i);
-
-  if (!match) return;
-
-  const value = Number(match[1]);
-  const unit = match[2].toLowerCase();
-
-  if (!Number.isFinite(value) || value < 0) return;
-
-  const weightGrams = unit === 'kg' ? value * 1000 : value;
-
-  if (
-    weightGrams < 40 ||
-    weightGrams > config.maxCapacityKg * 1000 ||
-    Math.abs(weightGrams / 2 - Math.round(weightGrams / 2)) > 0.000001
-  ) {
+  const parsed = parseSerialLine(line, config.format);
+  if (!parsed) {
+    isStable = createStableWeightTracker();
+    onStatus?.('Invalid scale data received. Check the selected output format.');
+    return;
+  }
+  if (!isValidWeight(parsed.weightGrams, config)) {
+    isStable(parsed.weightGrams, false);
+    onStatus?.('Invalid scale weight received. Check the scale and its output format.');
     return;
   }
 
-  // Never mark a reading stable until the manufacturer's protocol is confirmed.
   onReading?.({
-    weightGrams,
-    weightKg: weightGrams / 1000,
-    stable: false,
+    weightGrams: parsed.weightGrams,
+    weightKg: parsed.weightGrams / 1000,
+    stable: isStable(parsed.weightGrams, parsed.stableHint),
     timestamp: Date.now(),
+  });
+}
+
+export async function testScaleConnection(settings: ScaleConfig): Promise<void> {
+  validateConfig(settings);
+
+  const testPort = new SerialPort({
+    path: settings.path,
+    baudRate: settings.baudRate,
+    dataBits: settings.dataBits,
+    stopBits: settings.stopBits,
+    parity: settings.parity,
+    autoOpen: false,
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let testBuffer = '';
+    const timer = setTimeout(() => {
+      finish(new Error('No valid scale data received within 4 seconds.'));
+    }, 4000);
+
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!testPort.isOpen) {
+        if (error) reject(error);
+        else resolve();
+        return;
+      }
+
+      testPort.close((closeError) => {
+        const failure = error || closeError;
+        if (failure) reject(failure);
+        else resolve();
+      });
+    };
+
+    testPort.on('data', (data: Buffer) => {
+      testBuffer += data.toString('ascii');
+      if (testBuffer.length > 1024) testBuffer = testBuffer.slice(-256);
+      const lines = testBuffer.split(/[\r\n]+/);
+      testBuffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        const reading = parseSerialLine(line.trim(), settings.format);
+        if (reading && isValidWeight(reading.weightGrams, settings)) {
+          finish();
+          break;
+        }
+      }
+    });
+    testPort.on('error', (error) => finish(error));
+    testPort.on('close', () => {
+      if (!settled) finish(new Error('Scale disconnected before valid data was received.'));
+    });
+
+    testPort.open((error) => {
+      if (error) finish(error);
+    });
   });
 }
 
@@ -182,6 +244,7 @@ export async function disconnectScale(): Promise<void> {
     port = null;
     config = null;
     buffer = '';
+    isStable = createStableWeightTracker();
     onStatus?.('Disconnected');
     return;
   }
@@ -197,6 +260,7 @@ export async function disconnectScale(): Promise<void> {
         port = null;
         config = null;
         buffer = '';
+        isStable = createStableWeightTracker();
       }
 
       onStatus?.('Disconnected');

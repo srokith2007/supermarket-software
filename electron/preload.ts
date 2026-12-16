@@ -1,7 +1,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron';
 import { IPC } from '../src/shared/channels';
-import type { AppApi } from '../src/shared/types';
+import type { AppApi, ScaleEvent } from '../src/shared/types';
 
 const api: AppApi = {
   auth: {
@@ -24,9 +24,17 @@ const api: AppApi = {
   },
 
   products: {
-    list: (search) => ipcRenderer.invoke(IPC.PRODUCTS_LIST, search),
+    list: (search, forPos) => ipcRenderer.invoke(IPC.PRODUCTS_LIST, search, forPos),
     lookup: (code) => ipcRenderer.invoke(IPC.PRODUCTS_LOOKUP, code),
     save: (input) => ipcRenderer.invoke(IPC.PRODUCTS_SAVE, input),
+    ensureBarcodeDraft: (barcode) =>
+      ipcRenderer.invoke(IPC.PRODUCTS_BARCODE_DRAFT_ENSURE, barcode),
+    listBarcodeDrafts: () =>
+      ipcRenderer.invoke(IPC.PRODUCTS_BARCODE_DRAFT_ENSURE, ''),
+    saveBarcodeDraft: (draftId, input) =>
+      ipcRenderer.invoke(IPC.PRODUCTS_BARCODE_DRAFT_SAVE, draftId, input),
+    saveBarcodeDraftDetails: (draftId, details) =>
+      ipcRenderer.invoke(IPC.PRODUCTS_BARCODE_DRAFT_SAVE, draftId, details, false),
     toggleActive: (id, isActive) =>
       ipcRenderer.invoke(IPC.PRODUCTS_TOGGLE_ACTIVE, id, isActive),
     delete: (id) => ipcRenderer.invoke(IPC.PRODUCTS_DELETE, id),
@@ -61,6 +69,15 @@ const api: AppApi = {
         purchaseId,
         invoiceNumber
       ),
+  },
+
+  supplierReturns: {
+    create: (input) =>
+      ipcRenderer.invoke(IPC.STOCK_ADJUST, {
+        operation: 'SUPPLIER_RETURN',
+        ...input,
+      }),
+    list: (limit) => ipcRenderer.invoke(IPC.PURCHASES_LIST, limit, true),
   },
 
   sales: {
@@ -107,12 +124,13 @@ const api: AppApi = {
   weighing: {
     listPorts: () => ipcRenderer.invoke(IPC.SCALE_LIST_PORTS),
     connect: (config) => ipcRenderer.invoke(IPC.SCALE_CONNECT, config),
+    testConnection: (config) => ipcRenderer.invoke(IPC.SCALE_CONNECT, config, true),
     disconnect: () => ipcRenderer.invoke(IPC.SCALE_DISCONNECT),
     isConnected: () => ipcRenderer.invoke(IPC.SCALE_STATUS),
 
     onReading: (callback) => {
-      const listener = (_event: Electron.IpcRendererEvent, reading: any) => {
-        callback(reading);
+      const listener = (_event: Electron.IpcRendererEvent, scaleEvent: ScaleEvent) => {
+        callback(scaleEvent);
       };
 
       ipcRenderer.on(IPC.SCALE_READING, listener);

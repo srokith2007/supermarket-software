@@ -4,6 +4,7 @@ import { writeAuditLog } from './audit';
 import { AppError } from './errors';
 import {
   listBatchesForProduct,
+  listBatchesForProducts,
   applyStockDeltaInTx,
 } from './batchService';
 import { resolveBatchCode } from './sequences';
@@ -16,7 +17,11 @@ import {
   validateReorderLevel,
   validateUnit,
 } from './validation';
-import type { Product, ProductInput } from '../../src/shared/types';
+import type {
+  Product,
+  ProductBarcodeDraft,
+  ProductInput,
+} from '../../src/shared/types';
 
 function hydrateProduct(
   db: ReturnType<typeof getDb>,
@@ -24,6 +29,14 @@ function hydrateProduct(
 ): Product {
   const id = Number(row.id);
   const batches = listBatchesForProduct(db, id);
+  return mapProductWithBatches(row, batches);
+}
+
+function mapProductWithBatches(
+  row: Record<string, unknown>,
+  batches: Product['batches']
+): Product {
+  const id = Number(row.id);
   const totalStock = Math.round(
     batches.reduce((s, b) => s + b.stockQty, 0) * 1000
   ) / 1000;
@@ -53,35 +66,60 @@ function hydrateProduct(
   };
 }
 
-export function listProducts(search?: string): Product[] {
+function hydrateProducts(
+  db: ReturnType<typeof getDb>,
+  rows: Array<Record<string, unknown>>,
+  sellableOnly = false
+): Product[] {
+  const batchesByProduct = listBatchesForProducts(
+    db,
+    rows.map((row) => Number(row.id)),
+    sellableOnly
+  );
+  return rows.map((row) =>
+    mapProductWithBatches(
+      row,
+      batchesByProduct.get(Number(row.id)) ?? []
+    )
+  );
+}
+
+export function listProducts(search?: string, forPos = false): Product[] {
   const db = getDb();
   const q = (search || '').trim();
+  const clauses: string[] = [];
+  const params: unknown[] = [];
 
-  if (!q) {
-    const rows = db
-      .prepare(
-        'SELECT * FROM products ORDER BY is_active DESC, name ASC'
-      )
-      .all() as Array<Record<string, unknown>>;
-
-    return rows.map((r) => hydrateProduct(db, r));
+  if (forPos) {
+    clauses.push(`is_active = 1 AND EXISTS (
+      SELECT 1 FROM product_batches pb
+      WHERE pb.product_id = products.id AND pb.is_active = 1 AND pb.stock_qty > 0
+    )`);
   }
 
-  const like = `%${q}%`;
+  if (q) {
+    const like = `%${q}%`;
+    clauses.push(`(
+      name LIKE ?
+      OR sku LIKE ?
+      OR COALESCE(barcode, '') LIKE ?
+      OR COALESCE(short_code, '') LIKE ?
+      OR category LIKE ?
+    )`);
+    params.push(like, like, like, like, like);
+  }
 
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const rows = db
     .prepare(`
       SELECT * FROM products
-      WHERE name LIKE ?
-        OR sku LIKE ?
-        OR COALESCE(barcode, '') LIKE ?
-        OR COALESCE(short_code, '') LIKE ?
-        OR category LIKE ?
+      ${whereSql}
       ORDER BY is_active DESC, name ASC
+      ${forPos ? 'LIMIT 60' : ''}
     `)
-    .all(like, like, like, like, like) as Array<Record<string, unknown>>;
+    .all(...params) as Array<Record<string, unknown>>;
 
-  return rows.map((r) => hydrateProduct(db, r));
+  return hydrateProducts(db, rows, forPos);
 }
 
 export function lookupProductsByCode(code: string): Product[] {
@@ -104,7 +142,7 @@ export function lookupProductsByCode(code: string): Product[] {
     .all(clean, clean, clean) as Array<Record<string, unknown>>;
 
   if (exactRows.length > 0) {
-    return exactRows.map((r) => hydrateProduct(db, r));
+    return hydrateProducts(db, exactRows);
   }
 
   return listProducts(clean).filter((p) => p.isActive);
@@ -165,6 +203,149 @@ function generateUniqueSku(db: ReturnType<typeof getDb>): string {
     'VALIDATION_ERROR',
     'Could not generate a unique SKU.'
   );
+}
+
+export function ensureBarcodeDraft(
+      barcode: unknown
+    ): Product | ProductBarcodeDraft | ProductBarcodeDraft[] {
+      const clean = String(barcode ?? '').trim();
+      if (!clean) {
+        const rows = getDb().prepare(`
+          SELECT * FROM product_drafts
+          WHERE status = 'INCOMPLETE'
+          ORDER BY updated_at DESC, id DESC
+        `).all() as Array<Record<string, unknown>>;
+        return rows.map(mapBarcodeDraftRow);
+      }
+
+      const db = getDb();
+      const existing = db.prepare(`
+        SELECT * FROM products
+        WHERE LOWER(TRIM(barcode)) = LOWER(?)
+        LIMIT 1
+      `).get(clean) as Record<string, unknown> | undefined;
+
+      if (existing) return hydrateProduct(db, existing);
+
+      const now = new Date().toISOString();
+      const existingDraft = db.prepare(`
+        SELECT id FROM product_drafts
+        WHERE LOWER(TRIM(barcode)) = LOWER(?)
+        LIMIT 1
+      `).get(clean) as { id: number } | undefined;
+      let draftId: number;
+      if (existingDraft) {
+        db.prepare('UPDATE product_drafts SET updated_at = ? WHERE id = ?')
+          .run(now, existingDraft.id);
+        draftId = existingDraft.id;
+      } else {
+        const inserted = db.prepare(`
+          INSERT INTO product_drafts
+            (barcode, status, details_json, product_id, created_at, updated_at)
+          VALUES (?, 'INCOMPLETE', NULL, NULL, ?, ?)
+        `).run(clean, now, now);
+        draftId = Number(inserted.lastInsertRowid);
+      }
+
+      const row = db.prepare(
+        'SELECT * FROM product_drafts WHERE id = ?'
+      ).get(draftId) as Record<string, unknown>;
+
+      return mapBarcodeDraftRow(row);
+    }
+
+function mapBarcodeDraftRow(row: Record<string, unknown>): ProductBarcodeDraft {
+  return {
+    id: Number(row.id),
+    barcode: String(row.barcode),
+    status: row.status as 'INCOMPLETE' | 'ACTIVE',
+    productId: row.product_id == null ? null : Number(row.product_id),
+    details: row.details_json ? JSON.parse(String(row.details_json)) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function saveBarcodeDraftDetails(
+  draftId: unknown,
+  details: Record<string, unknown>
+): ProductBarcodeDraft {
+  const db = getDb();
+  const id = requirePositiveId(draftId, 'Draft id');
+  if (!details || typeof details !== 'object' || Array.isArray(details)) {
+    throw new AppError('VALIDATION_ERROR', 'Draft details must be an object.');
+  }
+
+  const draft = db.prepare(
+    'SELECT * FROM product_drafts WHERE id = ?'
+  ).get(id) as Record<string, unknown> | undefined;
+  if (!draft) {
+    throw new AppError('NOT_FOUND', 'Barcode draft not found.');
+  }
+  if (draft.status !== 'INCOMPLETE') {
+    throw new AppError('INVALID_STATE', 'Only incomplete barcode drafts can be edited.');
+  }
+
+  const existingDetails = draft.details_json
+    ? JSON.parse(String(draft.details_json)) as Record<string, unknown>
+    : {};
+  const savedDetails = { ...existingDetails, ...details };
+
+  db.prepare(`
+    UPDATE product_drafts
+    SET details_json = ?, updated_at = ?
+    WHERE id = ?
+  `).run(JSON.stringify(savedDetails), new Date().toISOString(), id);
+
+  const updated = db.prepare(
+    'SELECT * FROM product_drafts WHERE id = ?'
+  ).get(id) as Record<string, unknown>;
+  return mapBarcodeDraftRow(updated);
+}
+
+export function saveBarcodeDraft(
+  draftId: unknown,
+  input: ProductInput
+): Product {
+      const db = getDb();
+      const id = requirePositiveId(draftId, 'Draft id');
+      const draft = db.prepare(
+        'SELECT * FROM product_drafts WHERE id = ?'
+      ).get(id) as Record<string, unknown> | undefined;
+
+      if (!draft) {
+        throw new AppError('NOT_FOUND', 'Barcode draft not found.');
+      }
+
+      if (draft.status === 'ACTIVE') {
+        throw new AppError('INVALID_STATE', 'Barcode draft is already activated.');
+      }
+
+      const barcode = String(draft.barcode);
+      let product!: Product;
+      db.transaction(() => {
+        product = saveProduct({
+          ...input,
+          barcode,
+        });
+
+        db.prepare(`
+          UPDATE product_drafts
+          SET status = 'ACTIVE', product_id = ?, details_json = ?, updated_at = ?
+          WHERE id = ?
+        `).run(
+          product.id,
+          JSON.stringify(input),
+          new Date().toISOString(),
+          id
+        );
+
+        writeAuditLog('BARCODE_DRAFT_ACTIVATED', 'PRODUCT_DRAFT', id, {
+          barcode,
+          productId: product.id,
+        });
+      })();
+      return product;
 }
 
 
@@ -344,12 +525,6 @@ export function saveProduct(input: ProductInput): Product {
           'Selling price'
         );
 
-        if (sellingPricePaise > mrpPaise) {
-          throw new AppError(
-            'VALIDATION_ERROR',
-            'Selling price cannot exceed MRP for a new batch.'
-          );
-        }
 
         const openingQty = requireNonNegativeQty(
           batch.openingQty,
@@ -446,9 +621,10 @@ export function saveProduct(input: ProductInput): Product {
           'Opening quantity'
         );
 
-        const bCode = requireNonEmptyString(
-          input.openingBatch.batchCode || 'BATCH-01',
-          'Batch code'
+        const bCode = resolveBatchCode(
+          db,
+          productId,
+          input.openingBatch.batchCode
         );
 
         const bRes = db.prepare(`
@@ -552,19 +728,33 @@ export function deleteProduct(
         (SELECT COUNT(*) FROM purchase_items WHERE product_id = ?) AS purchases,
         (SELECT COUNT(*) FROM sale_items WHERE product_id = ?) AS sales,
         (SELECT COUNT(*) FROM stock_movements WHERE product_id = ?) AS movements,
-        (SELECT COALESCE(SUM(stock_qty), 0) FROM product_batches WHERE product_id = ?) AS stock
-    `).get(pid, pid, pid, pid) as {
+        (SELECT COALESCE(SUM(stock_qty), 0) FROM product_batches WHERE product_id = ?) AS stock,
+        (SELECT COUNT(*) FROM supplier_products WHERE product_id = ?) AS supplierMappings,
+        (SELECT COUNT(*) FROM product_drafts WHERE product_id = ?) AS barcodeDrafts,
+        (SELECT COUNT(*) FROM audit_logs
+          WHERE (entity = 'PRODUCT' AND entity_id = CAST(? AS TEXT))
+            OR (entity = 'BATCH' AND entity_id IN (
+              SELECT CAST(id AS TEXT) FROM product_batches WHERE product_id = ?
+            ))
+        ) AS auditRecords
+    `).get(pid, pid, pid, pid, pid, pid, pid, pid) as {
       purchases: number;
       sales: number;
       movements: number;
       stock: number;
+      supplierMappings: number;
+      barcodeDrafts: number;
+      auditRecords: number;
     };
 
     const hasHistory =
       history.purchases > 0 ||
       history.sales > 0 ||
       history.movements > 0 ||
-      Number(history.stock) > 0;
+      Number(history.stock) > 0 ||
+      history.supplierMappings > 0 ||
+      history.barcodeDrafts > 0 ||
+      history.auditRecords > 0;
 
     if (hasHistory) {
       db.prepare(`
@@ -575,6 +765,7 @@ export function deleteProduct(
 
       writeAuditLog('PRODUCT_DELETED_ARCHIVED', 'PRODUCT', pid, {
         name: product.name,
+        supplierMappings: history.supplierMappings,
       });
 
       return { deleted: true, archived: true };

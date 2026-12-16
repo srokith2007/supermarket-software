@@ -15,6 +15,8 @@ export const IPC = {
   PRODUCTS_LIST: 'products:list',
   PRODUCTS_LOOKUP: 'products:lookup',
   PRODUCTS_SAVE: 'products:save',
+  PRODUCTS_BARCODE_DRAFT_ENSURE: 'products:barcode-draft:ensure',
+  PRODUCTS_BARCODE_DRAFT_SAVE: 'products:barcode-draft:save',
   PRODUCTS_TOGGLE_ACTIVE: 'products:toggleActive',
   PRODUCTS_DELETE: 'products:delete',
 

@@ -1,7 +1,7 @@
 import { getDb } from '../db/connection';
 import { writeAuditLog } from './audit';
 import { AppError } from './errors';
-import { consumeNextDocumentNumber } from './sequences';
+import { consumeNextDocumentNumber, resolveBatchCode } from './sequences';
 import { getStoreSettings } from './settingsService';
 import { applyStockDeltaInTx } from './batchService';
 import {
@@ -13,6 +13,8 @@ import {
   requireNonNegativePaise,
   requirePositiveId,
   requirePositiveQty,
+  requireNonNegativeQty,
+  requirePositivePaise,
   validateGstRate,
   validateIsoDate,
 } from './validation';
@@ -90,14 +92,14 @@ export function createPurchase(input: {
       if (!prod) throw new AppError('NOT_FOUND', `Product #${productId} not found.`);
 
       const billedQty = requirePositiveQty(rawLine.billedQty, 'Billed quantity');
-      const freeQty = rawLine.freeQty > 0 ? requirePositiveQty(rawLine.freeQty, 'Free quantity') : 0;
+      const freeQty = requireNonNegativeQty(rawLine.freeQty ?? 0, 'Free quantity');
       const totalStockAdded = Math.round((billedQty + freeQty) * 1000) / 1000;
 
-      const mrpPaise = requireNonNegativePaise(rawLine.mrpPaise, 'MRP');
-      const purchaseRatePaise = requireNonNegativePaise(rawLine.purchaseRatePaise, 'Purchase rate');
-      const sellingPricePaise = requireNonNegativePaise(rawLine.sellingPricePaise, 'Selling price');
+      const mrpPaise = requirePositivePaise(rawLine.mrpPaise, 'MRP');
+      const purchaseRatePaise = requirePositivePaise(rawLine.purchaseRatePaise, 'Purchase rate');
+      const sellingPricePaise = requirePositivePaise(rawLine.sellingPricePaise, 'Selling price');
       const gstRate = validateGstRate(rawLine.gstRatePercent);
-      const batchCode = requireNonEmptyString(rawLine.batchCode, 'Batch code');
+      const batchCode = rawLine.batchCode?.trim() || '';
 
       const grossLinePaise = Math.round(billedQty * purchaseRatePaise);
       let lineSub = 0;
@@ -128,26 +130,26 @@ export function createPurchase(input: {
       igstPaise += lIgst;
       totalPaise += lTotal;
 
-      // Find or create batch
-      let batchId: number;
-      const existingBatch = db
-        .prepare('SELECT id FROM product_batches WHERE product_id = ? AND batch_code = ?')
-        .get(productId, batchCode) as { id: number } | undefined;
-
-      if (existingBatch) {
-        batchId = existingBatch.id;
-        db.prepare(`
-          UPDATE product_batches
-          SET mrp_paise = ?, purchase_rate_paise = ?, selling_price_paise = ?, expiry_date = COALESCE(?, expiry_date), is_active = 1
-          WHERE id = ?
-        `).run(mrpPaise, purchaseRatePaise, sellingPricePaise, rawLine.expiryDate || null, batchId);
-      } else {
-        const bRes = db.prepare(`
-          INSERT INTO product_batches (product_id, batch_code, mrp_paise, purchase_rate_paise, selling_price_paise, stock_qty, expiry_date, is_active, created_at)
-          VALUES (?, ?, ?, ?, ?, 0, ?, 1, ?)
-        `).run(productId, batchCode, mrpPaise, purchaseRatePaise, sellingPricePaise, rawLine.expiryDate || null, now);
-        batchId = Number(bRes.lastInsertRowid);
-      }
+      // Purchases always create a brand-new internal batch. Supplier printed
+      // batch numbers are preserved separately and never replace internal codes.
+      const resolvedBatchCode = resolveBatchCode(
+        db,
+        productId,
+        undefined
+      );
+      const bRes = db.prepare(`
+        INSERT INTO product_batches (product_id, batch_code, mrp_paise, purchase_rate_paise, selling_price_paise, stock_qty, expiry_date, is_active, created_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?, 1, ?)
+      `).run(
+        productId,
+        resolvedBatchCode,
+        mrpPaise,
+        purchaseRatePaise,
+        sellingPricePaise,
+        rawLine.expiryDate || null,
+        now
+      );
+      const batchId = Number(bRes.lastInsertRowid);
 
       computedLines.push({
         line: {
@@ -158,7 +160,7 @@ export function createPurchase(input: {
           purchaseRatePaise,
           sellingPricePaise,
           gstRatePercent: gstRate,
-          batchCode,
+          batchCode: resolvedBatchCode,
         },
         productId,
         batchId,
@@ -197,9 +199,9 @@ export function createPurchase(input: {
     const insertItem = db.prepare(`
       INSERT INTO purchase_items (
         purchase_id, product_id, batch_id, batch_code, mrp_paise, purchase_rate_paise, selling_price_paise,
-        billed_qty, free_qty, gst_rate_percent, tax_inclusive, expiry_date,
+        billed_qty, free_qty, gst_rate_percent, tax_inclusive, expiry_date, supplier_batch_number,
         line_subtotal_paise, cgst_paise, sgst_paise, igst_paise, line_total_paise
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     for (const c of computedLines) {
@@ -216,6 +218,7 @@ export function createPurchase(input: {
         c.line.gstRatePercent,
         c.line.taxInclusive ? 1 : 0,
         c.line.expiryDate || null,
+        c.line.supplierBatchNumber?.trim() || null,
         c.lineSubtotalPaise,
         c.lineCgstPaise,
         c.lineSgstPaise,
@@ -305,6 +308,9 @@ export function getPurchaseById(id: number): PurchaseRecord {
     productName: String(ir.product_name),
     unit: String(ir.unit),
     batchCode: String(ir.batch_code),
+    supplierBatchNumber: ir.supplier_batch_number
+      ? String(ir.supplier_batch_number)
+      : null,
     mrpPaise: Number(ir.mrp_paise),
     purchaseRatePaise: Number(ir.purchase_rate_paise),
     sellingPricePaise: Number(ir.selling_price_paise),

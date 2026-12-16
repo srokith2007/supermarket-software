@@ -3,7 +3,11 @@ import { Plus, SlidersHorizontal, Layers } from 'lucide-react';
 import { api, unwrap } from '../api';
 import { Modal } from '../components/Modal';
 import { formatInrFromPaise, rupeesToPaise } from '../../../electron/services/money';
-import type { Product, StockReason } from '@shared/types';
+import type {
+  Product,
+  ProductBarcodeDraft,
+  StockReason,
+} from '@shared/types';
 
 export const ProductsStock: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
@@ -53,6 +57,10 @@ export const ProductsStock: React.FC = () => {
   const [showAddProduct, setShowAddProduct] = useState(false);
   const [sku, setSku] = useState('');
   const [barcode, setBarcode] = useState('');
+  const [barcodeDraftId, setBarcodeDraftId] = useState<number | null>(null);
+  const [barcodeDrafts, setBarcodeDrafts] = useState<ProductBarcodeDraft[]>([]);
+  const [loadingBarcodeDrafts, setLoadingBarcodeDrafts] = useState(false);
+  const [existingBarcodeProduct, setExistingBarcodeProduct] = useState<Product | null>(null);
   const [shortCode, setShortCode] = useState('');
   const [name, setName] = useState('');
   const [category, setCategory] = useState('Staples & Grains');
@@ -67,6 +75,20 @@ export const ProductsStock: React.FC = () => {
   const [sellRupees, setSellRupees] = useState('95');
   const [openingQty, setOpeningQty] = useState('20');
   const [expiryDate, setExpiryDate] = useState('');
+  const draftDetailsRef = useRef<Record<string, unknown> | null>(null);
+  const barcodeDraftIdRef = useRef<number | null>(null);
+
+  const [showAddExistingBatch, setShowAddExistingBatch] = useState(false);
+  const [existingProductSearch, setExistingProductSearch] = useState('');
+  const [existingProductResults, setExistingProductResults] = useState<Product[]>([]);
+  const [selectedBatchProduct, setSelectedBatchProduct] = useState<Product | null>(null);
+  const [newBatchMrp, setNewBatchMrp] = useState('');
+  const [newBatchPurchaseRate, setNewBatchPurchaseRate] = useState('');
+  const [newBatchSellingPrice, setNewBatchSellingPrice] = useState('');
+  const [newBatchOpeningQty, setNewBatchOpeningQty] = useState('');
+  const [newBatchExpiryDate, setNewBatchExpiryDate] = useState('');
+  const [savingExistingBatch, setSavingExistingBatch] = useState(false);
+  const existingProductSearchRef = useRef(0);
 
   // Stock Adjust modal
   const [adjustTarget, setAdjustTarget] = useState<Product | null>(null);
@@ -90,6 +112,259 @@ export const ProductsStock: React.FC = () => {
         setErrMsg((e as Error).message);
       }
     }
+  };
+
+  const loadBarcodeDrafts = async () => {
+    setLoadingBarcodeDrafts(true);
+    try {
+      setBarcodeDrafts(unwrap(await api.products.listBarcodeDrafts()));
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setLoadingBarcodeDrafts(false);
+    }
+  };
+
+  const draftDetails = {
+    sku,
+    barcode,
+    shortCode,
+    name,
+    category,
+    unit,
+    gstRate,
+    taxInclusive,
+    hsnCode,
+    reorderLevel,
+    openingBatch: {
+      batchCode,
+      mrpRupees,
+      purchaseRateRupees: purRupees,
+      sellingPriceRupees: sellRupees,
+      openingQty,
+      expiryDate,
+    },
+  };
+  const draftDetailsJson = JSON.stringify(draftDetails);
+  draftDetailsRef.current = draftDetails;
+  barcodeDraftIdRef.current = barcodeDraftId;
+
+  useEffect(() => {
+    if (!showAddProduct) return;
+    const timer = window.setTimeout(() => {
+      void loadBarcodeDrafts();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [showAddProduct]);
+
+  useEffect(() => {
+    if (!showAddProduct || !barcodeDraftId) return;
+    const timer = window.setTimeout(() => {
+      const details = JSON.parse(draftDetailsJson) as Record<string, unknown>;
+      void api.products.saveBarcodeDraftDetails(barcodeDraftId, details)
+        .then((result) => {
+          if (!result.ok) setErrMsg(result.error.message);
+          else {
+            setBarcodeDrafts((current) =>
+              current.map((draft) => draft.id === result.data.id ? result.data : draft)
+            );
+          }
+        })
+        .catch((e) => setErrMsg((e as Error).message));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [barcodeDraftId, draftDetailsJson, showAddProduct]);
+
+  useEffect(() => {
+    return () => {
+      const currentDraftId = barcodeDraftIdRef.current;
+      if (currentDraftId && draftDetailsRef.current) {
+        void api.products.saveBarcodeDraftDetails(
+          currentDraftId,
+          draftDetailsRef.current
+        ).then((result) => {
+          if (!result.ok) {
+            console.error('Unable to persist barcode draft details.', result.error);
+          }
+        }).catch((e) => {
+          console.error('Unable to persist barcode draft details.', e);
+        });
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const requestId = ++existingProductSearchRef.current;
+    const query = existingProductSearch.trim();
+    if (!showAddExistingBatch || !query) {
+      setExistingProductResults([]);
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const found = unwrap(await api.products.list(query));
+        if (requestId === existingProductSearchRef.current) {
+          setExistingProductResults(found.filter((product) => product.isActive).slice(0, 20));
+        }
+      } catch (e) {
+        if (requestId === existingProductSearchRef.current) {
+          setErrMsg((e as Error).message);
+        }
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [existingProductSearch, showAddExistingBatch]);
+
+  const openAddExistingBatch = (product?: Product) => {
+    setSelectedBatchProduct(product || null);
+    setExistingProductSearch(product ? `${product.name} (${product.sku || ''})` : '');
+    setExistingProductResults(product ? [product] : []);
+    setNewBatchMrp('');
+    setNewBatchPurchaseRate('');
+    setNewBatchSellingPrice('');
+    setNewBatchOpeningQty('');
+    setNewBatchExpiryDate('');
+    setShowAddExistingBatch(true);
+  };
+
+  const handleCreateExistingBatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBatchProduct || savingExistingBatch) return;
+
+    const mrp = Number(newBatchMrp);
+    const purchaseRate = Number(newBatchPurchaseRate);
+    const sellingPrice = Number(newBatchSellingPrice);
+    const openingQty = Number(newBatchOpeningQty);
+    if (
+      !newBatchMrp.trim() ||
+      !newBatchPurchaseRate.trim() ||
+      !newBatchSellingPrice.trim() ||
+      !newBatchOpeningQty.trim() ||
+      !Number.isFinite(mrp) ||
+      !Number.isFinite(purchaseRate) ||
+      !Number.isFinite(sellingPrice) ||
+      !Number.isFinite(openingQty) ||
+      mrp <= 0 ||
+      purchaseRate <= 0 ||
+      sellingPrice <= 0 ||
+      openingQty <= 0
+    ) {
+      setErrMsg('Enter positive prices and an opening quantity greater than zero.');
+      return;
+    }
+
+    setSavingExistingBatch(true);
+    setErrMsg(null);
+    try {
+      const created = unwrap(await api.batches.save({
+        productId: selectedBatchProduct.id,
+        batchCode: '',
+        mrpPaise: rupeesToPaise(mrp),
+        purchaseRatePaise: rupeesToPaise(purchaseRate),
+        sellingPricePaise: rupeesToPaise(sellingPrice),
+        openingQty,
+        expiryDate: newBatchExpiryDate || null,
+      }));
+      setShowAddExistingBatch(false);
+      setSelectedBatchProduct(null);
+      setMsg(`New batch ${created.batchCode} added to ${selectedBatchProduct.name}.`);
+      await load(search.trim() || undefined);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setSavingExistingBatch(false);
+    }
+  };
+
+  const persistDraftDetails = async () => {
+    if (!barcodeDraftId || !draftDetailsRef.current) return;
+    const result = unwrap(
+      await api.products.saveBarcodeDraftDetails(
+        barcodeDraftId,
+        draftDetailsRef.current
+      )
+    );
+    setBarcodeDrafts((current) =>
+      current.map((draft) => draft.id === result.id ? result : draft)
+    );
+  };
+
+  const restoreDraft = (draft: ProductBarcodeDraft) => {
+    if (barcodeDraftId && barcodeDraftId !== draft.id) {
+      void persistDraftDetails().catch((e) =>
+        setErrMsg((e as Error).message)
+      );
+    }
+    const details = draft.details || {};
+    const opening = details.openingBatch;
+    const openingBatch = opening && typeof opening === 'object'
+      ? opening as Record<string, unknown>
+      : {};
+    const restorePrice = (rawKey: string, paiseKey: string) => {
+      const raw = openingBatch[rawKey];
+      if (typeof raw === 'string') return raw;
+      const paise = openingBatch[paiseKey];
+      return paise === undefined ? '' : (Number(paise) / 100).toFixed(2);
+    };
+
+    setBarcodeDraftId(draft.id);
+    setExistingBarcodeProduct(null);
+    setSku(String(details.sku ?? ''));
+    setBarcode(draft.barcode);
+    setShortCode(String(details.shortCode ?? ''));
+    setName(String(details.name ?? ''));
+    setCategory(String(details.category ?? 'Staples & Grains'));
+    setUnit(String(details.unit ?? 'PCS'));
+    setGstRate(String(details.gstRate ?? details.gstRatePercent ?? '5'));
+    setTaxInclusive(details.taxInclusive !== false);
+    setHsnCode(String(details.hsnCode ?? '1905'));
+    setReorderLevel(String(details.reorderLevel ?? '10'));
+    setBatchCode(String(openingBatch.batchCode ?? 'B-01'));
+    setMrpRupees(restorePrice('mrpRupees', 'mrpPaise'));
+    setPurRupees(restorePrice('purchaseRateRupees', 'purchaseRatePaise'));
+    setSellRupees(restorePrice('sellingPriceRupees', 'sellingPricePaise'));
+    setOpeningQty(String(openingBatch.openingQty ?? '20'));
+    setExpiryDate(String(openingBatch.expiryDate ?? ''));
+    setErrMsg(null);
+    setMsg(`Resumed barcode draft ${draft.barcode}.`);
+  };
+
+  const closeAddProduct = async () => {
+    try {
+      await persistDraftDetails();
+      setShowAddProduct(false);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+      setShowAddProduct(false);
+    }
+  };
+
+  const resetNewProductForm = () => {
+    if (barcodeDraftId) {
+      void persistDraftDetails().catch((e) =>
+        setErrMsg((e as Error).message)
+      );
+    }
+    setBarcodeDraftId(null);
+    setExistingBarcodeProduct(null);
+    setSku('');
+    setBarcode('');
+    setShortCode('');
+    setName('');
+    setCategory('Staples & Grains');
+    setUnit('PCS');
+    setGstRate('5');
+    setTaxInclusive(true);
+    setHsnCode('1905');
+    setReorderLevel('10');
+    setBatchCode('B-01');
+    setMrpRupees('100');
+    setPurRupees('80');
+    setSellRupees('95');
+    setOpeningQty('20');
+    setExpiryDate('');
+    draftDetailsRef.current = null;
   };
 
   // Debounced product search
@@ -139,13 +414,17 @@ export const ProductsStock: React.FC = () => {
     setErrMsg(null);
     setMsg(null);
 
+    if (existingBarcodeProduct) {
+      setErrMsg('This barcode already belongs to an existing product. Add a new batch instead.');
+      return;
+    }
+
         try {
       const canContinue = await confirmDuplicateProduct(name, unit);
 
       if (!canContinue) return;
 
-      unwrap(
-        await api.products.save({
+      const saveInput = {
           sku,
           barcode: barcode || null,
           shortCode: shortCode || null,
@@ -164,14 +443,22 @@ export const ProductsStock: React.FC = () => {
             openingQty: Number(openingQty) || 0,
             expiryDate: expiryDate || null,
           },
-        })
-      );
+        };
+
+      if (barcodeDraftId) {
+        unwrap(await api.products.saveBarcodeDraft(barcodeDraftId, saveInput));
+      } else {
+        unwrap(await api.products.save(saveInput));
+      }
 
       setShowAddProduct(false);
       setSku('');
       setBarcode('');
       setShortCode('');
       setName('');
+      setBarcodeDraftId(null);
+      draftDetailsRef.current = null;
+      await loadBarcodeDrafts();
       setMsg('Product & opening batch saved.');
 
       await load(search.trim() || undefined);
@@ -447,7 +734,13 @@ export const ProductsStock: React.FC = () => {
             placeholder="Search SKU, barcode, item..."
             className="px-3 py-2 text-xs rounded-lg border border-slate-300 bg-white w-60 focus:outline-none focus:ring-2 focus:ring-emerald-600"
           />
-
+          <button
+            type="button"
+            onClick={() => openAddExistingBatch()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-700 text-emerald-800 hover:bg-emerald-50 text-xs font-semibold"
+          >
+            <Layers className="w-4 h-4" /> Add Batch to Product
+          </button>
           <button
             type="button"
             onClick={() => setShowAddProduct(true)}
@@ -586,14 +879,68 @@ export const ProductsStock: React.FC = () => {
       <Modal
         open={showAddProduct}
         title="Add Product & Opening Batch"
-        onClose={() => setShowAddProduct(false)}
+        onClose={() => void closeAddProduct()}
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={handleCreateProduct} className="space-y-3 text-xs">
+          {barcodeDrafts.length > 0 && (
+            <section className="rounded-lg border border-amber-300 bg-amber-50 p-3">
+              <div className="font-semibold text-amber-900">
+                Incomplete barcode drafts
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {barcodeDrafts.map((draft) => (
+                  <button
+                    key={draft.id}
+                    type="button"
+                    onClick={() => restoreDraft(draft)}
+                    className="rounded border border-amber-400 bg-white px-2.5 py-1.5 font-mono text-amber-900 hover:bg-amber-100"
+                  >
+                    {draft.barcode} · Resume
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+          {loadingBarcodeDrafts && (
+            <div className="text-slate-500">Loading saved drafts…</div>
+          )}
+          {barcodeDraftId && (
+            <div className="rounded border border-amber-300 bg-amber-50 px-3 py-2 text-amber-900">
+              Incomplete – Details Required · Draft barcode: {barcode}
+              <button
+                type="button"
+                onClick={resetNewProductForm}
+                className="ml-3 underline"
+              >
+                Start a different product
+              </button>
+            </div>
+          )}
+          {existingBarcodeProduct && (
+            <div className="rounded border border-sky-300 bg-sky-50 px-3 py-2 text-sky-900">
+              Barcode already belongs to <strong>{existingBarcodeProduct.name}</strong>.
+              {existingBarcodeProduct.isActive ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddProduct(false);
+                    openAddExistingBatch(existingBarcodeProduct);
+                  }}
+                  className="ml-3 underline"
+                >
+                  Add a new batch to this product
+                </button>
+              ) : (
+                <span className="ml-2">Reactivate the product before adding stock.</span>
+              )}
+            </div>
+          )}
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="block font-medium mb-1">SKU (Optional)</label>
               <input
+                aria-label="SKU"
                 value={sku}
                 onChange={(e) => setSku(e.target.value)}
                 placeholder="Auto-generated if empty"
@@ -604,8 +951,41 @@ export const ProductsStock: React.FC = () => {
             <div>
               <label className="block font-medium mb-1">Barcode</label>
               <input
+                aria-label="Barcode"
                 value={barcode}
-                onChange={(e) => setBarcode(e.target.value)}
+                onChange={(e) => {
+                  if (barcodeDraftId) {
+                    void persistDraftDetails().catch((err) =>
+                      setErrMsg((err as Error).message)
+                    );
+                  }
+                  setBarcode(e.target.value);
+                  setBarcodeDraftId(null);
+                  setExistingBarcodeProduct(null);
+                  setErrMsg(null);
+                }}
+                onBlur={async () => {
+                  if (!barcode.trim()) return;
+                  try {
+                    const result = unwrap(await api.products.ensureBarcodeDraft(barcode));
+                    if (Array.isArray(result)) return;
+                    if ('status' in result && result.status === 'INCOMPLETE') {
+                      setBarcodeDraftId(result.id);
+                      setExistingBarcodeProduct(null);
+                      setBarcodeDrafts((current) => [
+                        result,
+                        ...current.filter((draft) => draft.id !== result.id),
+                      ]);
+                      setMsg(`Incomplete - Details Required (${result.barcode})`);
+                     } else if ('name' in result) {
+                      setBarcodeDraftId(null);
+                      setExistingBarcodeProduct(result);
+                      setMsg(`Existing barcode identified: ${result.name}`);
+                    }
+                  } catch (err) {
+                    setErrMsg((err as Error).message);
+                  }
+                }}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
               />
             </div>
@@ -613,6 +993,7 @@ export const ProductsStock: React.FC = () => {
             <div>
               <label className="block font-medium mb-1">Short Code</label>
               <input
+                aria-label="Short Code"
                 value={shortCode}
                 onChange={(e) => setShortCode(e.target.value)}
                 className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
@@ -624,6 +1005,7 @@ export const ProductsStock: React.FC = () => {
             <div>
               <label className="block font-medium mb-1">Product Name *</label>
               <input
+                aria-label="Product Name *"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -634,6 +1016,7 @@ export const ProductsStock: React.FC = () => {
             <div>
               <label className="block font-medium mb-1">Category *</label>
               <input
+                aria-label="Category *"
                 required
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
@@ -783,7 +1166,7 @@ export const ProductsStock: React.FC = () => {
           <div className="flex justify-end gap-2 pt-3">
             <button
               type="button"
-              onClick={() => setShowAddProduct(false)}
+              onClick={() => void closeAddProduct()}
               className="px-4 py-2 rounded-lg border border-slate-300"
             >
               Cancel
@@ -794,6 +1177,100 @@ export const ProductsStock: React.FC = () => {
               className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
             >
               Save Product
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={showAddExistingBatch}
+        title="Add a Batch to an Existing Product"
+        onClose={() => {
+          setShowAddExistingBatch(false);
+          setSelectedBatchProduct(null);
+        }}
+        maxWidthClass="max-w-2xl"
+      >
+        <form onSubmit={handleCreateExistingBatch} className="space-y-4 text-sm">
+          <div>
+            <label className="block font-medium mb-1">Find existing product</label>
+            <input
+              aria-label="Existing product search"
+              value={existingProductSearch}
+              onChange={(e) => {
+                setExistingProductSearch(e.target.value);
+                setSelectedBatchProduct(null);
+              }}
+              placeholder="Search by product name, SKU or barcode"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2"
+            />
+            {existingProductResults.length > 0 && !selectedBatchProduct && (
+              <div className="mt-2 max-h-40 overflow-auto rounded-lg border border-slate-200">
+                {existingProductResults.map((product) => (
+                  <button
+                    key={product.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBatchProduct(product);
+                      setExistingProductSearch(`${product.name} (${product.sku || ''})`);
+                      setErrMsg(null);
+                    }}
+                    className="block w-full border-b border-slate-100 px-3 py-2 text-left last:border-0 hover:bg-emerald-50"
+                  >
+                    <span className="font-semibold">{product.name}</span>
+                    <span className="ml-2 text-slate-500">
+                      SKU {product.sku || '—'} · {product.totalStock} {product.unit}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {existingProductSearch.trim() && existingProductResults.length === 0 && !selectedBatchProduct && (
+              <p className="mt-2 text-xs text-slate-500">No matching active products.</p>
+            )}
+          </div>
+
+          {selectedBatchProduct && (
+            <>
+              <div className="rounded-lg bg-emerald-50 px-3 py-2 text-emerald-900">
+                Selected: <strong>{selectedBatchProduct.name}</strong> · SKU {selectedBatchProduct.sku}
+                <div className="text-xs">A new internal batch will be created. The product record will not be duplicated.</div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Internal batch</label>
+                  <input value="Auto-generated" readOnly className="w-full rounded border bg-slate-50 px-2 py-2" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">MRP ₹</label>
+                  <input aria-label="New batch MRP" type="number" step="0.01" min="0.01" required value={newBatchMrp} onChange={(e) => setNewBatchMrp(e.target.value)} className="w-full rounded border px-2 py-2" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Purchase rate ₹</label>
+                  <input aria-label="New batch purchase rate" type="number" step="0.01" min="0.01" required value={newBatchPurchaseRate} onChange={(e) => setNewBatchPurchaseRate(e.target.value)} className="w-full rounded border px-2 py-2" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Selling price ₹</label>
+                  <input aria-label="New batch selling price" type="number" step="0.01" min="0.01" required value={newBatchSellingPrice} onChange={(e) => setNewBatchSellingPrice(e.target.value)} className="w-full rounded border px-2 py-2" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Opening quantity</label>
+                  <input aria-label="New batch opening quantity" type="number" step="0.001" min="0.001" required value={newBatchOpeningQty} onChange={(e) => setNewBatchOpeningQty(e.target.value)} className="w-full rounded border px-2 py-2" />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Expiry date</label>
+                  <input type="date" value={newBatchExpiryDate} onChange={(e) => setNewBatchExpiryDate(e.target.value)} className="w-full rounded border px-2 py-2" />
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setShowAddExistingBatch(false)} className="rounded-lg border px-4 py-2">
+              Cancel
+            </button>
+            <button type="submit" disabled={!selectedBatchProduct || savingExistingBatch} className="rounded-lg bg-emerald-600 px-4 py-2 font-semibold text-white disabled:opacity-50">
+              {savingExistingBatch ? 'Saving…' : 'Create Batch & Add Stock'}
             </button>
           </div>
         </form>

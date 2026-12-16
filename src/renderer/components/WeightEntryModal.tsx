@@ -23,12 +23,28 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
   const [scaleReading, setScaleReading] = useState<ScaleReading | null>(null);
 
   useEffect(() => {
-    const unsubscribe = api.weighing.onReading((reading) => {
-      setScaleReading(reading);
+    const unsubscribe = api.weighing.onReading((event) => {
+      if (event.type === 'reading') {
+        setScaleReading(event.reading);
+      } else if (
+        !event.connected ||
+        event.status.startsWith('Invalid scale') ||
+        event.status.startsWith('Scale error')
+      ) {
+        setScaleReading(null);
+      }
     });
 
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    if (!scaleReading) return;
+    const timer = window.setInterval(() => {
+      setScaleReading((current) => current ? { ...current } : null);
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [scaleReading?.timestamp]);
 
   if (!product || !batch) return null;
 
@@ -36,7 +52,7 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
 
   const validWeight =
     grams.trim() !== '' &&
-    Number.isInteger(enteredGrams) &&
+    Number.isFinite(enteredGrams) &&
     enteredGrams > 0 &&
     enteredGrams <= batch.stockQty * 1000;
 
@@ -45,6 +61,18 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
     : 0;
 
   const amountPaise = Math.round(qty * batch.sellingPricePaise);
+  const scaleReadingCurrent = Boolean(
+    scaleReading &&
+    Date.now() >= scaleReading.timestamp &&
+    Date.now() - scaleReading.timestamp <= 2500
+  );
+  const validScaleReading = Boolean(
+    scaleReading &&
+    scaleReadingCurrent &&
+    scaleReading.stable &&
+    scaleReading.weightGrams >= 1 &&
+    scaleReading.weightGrams <= batch.stockQty * 1000
+  );
 
   const handleAdd = () => {
     if (!validWeight) return;
@@ -54,7 +82,7 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
   };
 
   const useScaleWeight = () => {
-    if (!scaleReading || !scaleReading.stable) return;
+    if (!scaleReading || !validScaleReading) return;
 
     setGrams(String(scaleReading.weightGrams));
   };
@@ -94,24 +122,24 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
               </p>
 
               <p className="text-xs text-slate-600">
-                {scaleReading.stable
-                  ? 'Stable reading'
-                  : 'Waiting for stable reading'}
+                {!scaleReadingCurrent
+                  ? 'Reading expired; waiting for a fresh value'
+                  : validScaleReading
+                    ? 'Stable reading within available stock'
+                    : 'Waiting for a stable, valid reading'}
               </p>
 
               <button
                 type="button"
-                disabled={
-                  !scaleReading.stable ||
-                  scaleReading.weightGrams < 40 ||
-                  scaleReading.weightGrams > batch.stockQty * 1000 ||
-                  scaleReading.weightGrams % 2 !== 0
-                }
+                disabled={!validScaleReading}
                 onClick={useScaleWeight}
                 className="w-full rounded-lg bg-blue-600 px-3 py-2 text-white font-semibold disabled:opacity-40"
               >
                 Use Scale Weight
               </button>
+              <p className="text-xs text-slate-600">
+                Review the filled weight and select Add to Bill to confirm it.
+              </p>
             </>
           ) : (
             <p className="text-sm text-slate-600">
@@ -130,7 +158,7 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
             type="number"
             min="1"
             max={Math.floor(batch.stockQty * 1000)}
-            step="1"
+            step="0.001"
             value={grams}
             onChange={(e) => setGrams(e.target.value)}
             placeholder="Example: 750"
@@ -138,7 +166,7 @@ export const WeightEntryModal: React.FC<WeightEntryModalProps> = ({
           />
 
           <p className="text-[11px] text-slate-500 mt-1">
-            Enter weight in whole grams.
+            Enter weight in grams; supports up to 3 decimal places.
           </p>
 
           {grams.trim() !== '' && !validWeight && (

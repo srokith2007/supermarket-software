@@ -12,12 +12,16 @@ import {
   listProducts,
   lookupProductsByCode,
   saveProduct,
+  ensureBarcodeDraft,
+  saveBarcodeDraft,
+  saveBarcodeDraftDetails,
   toggleProductActive,
   deleteProduct,
 } from './services/productService';
 import { adjustStock } from './services/stockService';
 import { listSuppliers, saveSupplier } from './services/supplierService';
 import { createPurchase, getPurchaseById, listPurchases, updatePurchaseSupplierInvoiceNumber, } from './services/purchaseService';
+import { createSupplierReturn, listSupplierReturns } from './services/supplierReturnService';
 import {
   cancelSale,
   createSale,
@@ -51,6 +55,7 @@ import {
   connectScale,
   disconnectScale,
   isScaleConnected,
+  testScaleConnection,
 } from './weighing/scaleService';
 import { getLogFiles, writeLog } from './services/logService';
 import {
@@ -92,9 +97,9 @@ export function registerIpcHandlers(): void {
     })
   );
 
-  handle(IPC.PRODUCTS_LIST, (_e, search?: string) =>
+  handle(IPC.PRODUCTS_LIST, (_e, search?: string, forPos = false) =>
     wrapIpc(() => {
-      return listProducts(search);
+      return listProducts(search, forPos === true);
     })
   );
   handle(IPC.PRODUCTS_LOOKUP, (_e, code: string) =>
@@ -106,6 +111,18 @@ export function registerIpcHandlers(): void {
     wrapIpc(() => {
       return saveProduct(input);
     })
+  );
+  handle(IPC.PRODUCTS_BARCODE_DRAFT_ENSURE, (_e, barcode: string) =>
+    wrapIpc(() => ensureBarcodeDraft(barcode))
+  );
+  handle(
+    IPC.PRODUCTS_BARCODE_DRAFT_SAVE,
+    (_e, draftId: number, input, activate = true) =>
+      wrapIpc(() =>
+        activate
+          ? saveBarcodeDraft(draftId, input)
+          : saveBarcodeDraftDetails(draftId, input)
+      )
   );
   handle(IPC.PRODUCTS_TOGGLE_ACTIVE, (_e, id: number, isActive: boolean) =>
     wrapIpc(() => {
@@ -128,6 +145,9 @@ export function registerIpcHandlers(): void {
 
   handle(IPC.STOCK_ADJUST, (_e, input) =>
     wrapIpc(() => {
+      if (input?.operation === 'SUPPLIER_RETURN') {
+        return createSupplierReturn(input);
+      }
       return adjustStock(input);
     })
   );
@@ -162,8 +182,9 @@ export function registerIpcHandlers(): void {
       })
   );
 
-  handle(IPC.PURCHASES_LIST, (_e, limit?: number) =>
+  handle(IPC.PURCHASES_LIST, (_e, limit?: number, includeSupplierReturns = false) =>
     wrapIpc(() => {
+      if (includeSupplierReturns === true) return listSupplierReturns(limit);
       return listPurchases(limit);
     })
   );
@@ -335,21 +356,33 @@ handle(IPC.SALES_REPORT_LIST, (_e, filter) =>
     })
   );
 
-  handle(IPC.SCALE_CONNECT, (event, config) =>
+  handle(IPC.SCALE_CONNECT, (event, config, testOnly?: boolean) =>
     wrapIpc(async () => {
+      if (testOnly) {
+        await testScaleConnection(config);
+        return { tested: true };
+      }
+
       await connectScale(
         config,
         (reading) => {
           if (!event.sender.isDestroyed()) {
-            event.sender.send(IPC.SCALE_READING, reading);
+            event.sender.send(IPC.SCALE_READING, { type: 'reading', reading });
           }
         },
         (status) => {
           writeLog('INFO', `Weighing scale: ${status}`);
+          if (!event.sender.isDestroyed()) {
+            event.sender.send(IPC.SCALE_READING, {
+              type: 'status',
+              status,
+              connected: isScaleConnected(),
+            });
+          }
         }
       );
 
-      return { connected: true };
+      return { connected: isScaleConnected() };
     })
   );
 

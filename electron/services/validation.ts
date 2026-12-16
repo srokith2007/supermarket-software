@@ -44,6 +44,12 @@ export function requirePositiveQty(qty: unknown, fieldName = 'Quantity'): number
   if (!Number.isFinite(n) || n <= 0) {
     throw new AppError('VALIDATION_ERROR', `${fieldName} must be greater than zero.`);
   }
+  if (Math.abs(n * 1000 - Math.round(n * 1000)) > 0.000001) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      `${fieldName} must have no more than 3 decimal places.`
+    );
+  }
 
   return Math.round(n * 1000) / 1000;
 }
@@ -58,6 +64,12 @@ export function requireNonNegativeQty(qty: unknown, fieldName = 'Quantity'): num
 
   if (!Number.isFinite(n) || n < 0) {
     throw new AppError('VALIDATION_ERROR', `${fieldName} must be zero or greater.`);
+  }
+  if (Math.abs(n * 1000 - Math.round(n * 1000)) > 0.000001) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      `${fieldName} must have no more than 3 decimal places.`
+    );
   }
 
   return Math.round(n * 1000) / 1000;

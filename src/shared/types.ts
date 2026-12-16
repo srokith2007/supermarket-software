@@ -37,6 +37,7 @@ export interface StoreSettings {
   purchasePrefix: string;
   lowStockThreshold: number;
   pinEnabled: boolean;
+  scaleConfig?: ScaleConfig;
 }
 
 export interface ProductBatch {
@@ -143,6 +144,7 @@ export interface PurchaseLineInput {
   productId: number;
   batchId?: number | null;
   batchCode: string;
+  supplierBatchNumber?: string | null;
   mrpPaise: number;
   purchaseRatePaise: number;
   sellingPricePaise: number;
@@ -182,6 +184,33 @@ export interface PurchaseRecord {
   notes: string | null;
   createdAt: string;
   lines?: PurchaseLineRecord[];
+}
+
+export interface SupplierReturnLineInput {
+  productId: number;
+  batchId: number;
+  returnedQty: number;
+}
+
+export interface SupplierReturnLineRecord extends SupplierReturnLineInput {
+  id: number;
+  productName: string;
+  batchCode: string;
+  supplierBatchNumber: string | null;
+  unitCostPaise: number;
+  lineTotalPaise: number;
+}
+
+export interface SupplierReturnRecord {
+  id: number;
+  returnNumber: string;
+  supplierId: number;
+  supplierName: string;
+  supplierCreditNoteNumber: string | null;
+  notes: string | null;
+  totalPaise: number;
+  createdAt: string;
+  lines: SupplierReturnLineRecord[];
 }
 
 export interface CartLineInput {
@@ -366,12 +395,14 @@ export interface AuthStatus {
 }
 
 export interface ScaleConfig {
+  enabled: boolean;
   path: string;
   baudRate: number;
   dataBits: 7 | 8;
   stopBits: 1 | 2;
   parity: 'none' | 'even' | 'odd';
   maxCapacityKg: 20 | 30;
+  format: 'unit-suffix' | 'status-prefixed';
 }
 
 export interface ScaleReading {
@@ -381,12 +412,25 @@ export interface ScaleReading {
   timestamp: number;
 }
 
+export type ScaleEvent =
+  | { type: 'reading'; reading: ScaleReading }
+  | { type: 'status'; status: string; connected: boolean };
+
 export interface ScalePortInfo {
   path: string;
   manufacturer?: string;
   serialNumber?: string;
   vendorId?: string;
-  productId?: string;
+}
+
+export interface ProductBarcodeDraft {
+  id: number;
+  barcode: string;
+  status: 'INCOMPLETE' | 'ACTIVE';
+  productId: number | null;
+  details: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 
@@ -412,9 +456,18 @@ export interface AppApi {
   };
 
   products: {
-    list: (search?: string) => Promise<ApiResult<Product[]>>;
+    list: (search?: string, forPos?: boolean) => Promise<ApiResult<Product[]>>;
     lookup: (code: string) => Promise<ApiResult<Product[]>>;
     save: (input: ProductInput) => Promise<ApiResult<Product>>;
+    ensureBarcodeDraft: (barcode: string) =>
+      Promise<ApiResult<ProductBarcodeDraft | ProductBarcodeDraft[] | Product>>;
+    listBarcodeDrafts: () => Promise<ApiResult<ProductBarcodeDraft[]>>;
+    saveBarcodeDraft: (draftId: number, input: ProductInput) =>
+      Promise<ApiResult<Product>>;
+    saveBarcodeDraftDetails: (
+      draftId: number,
+      details: Record<string, unknown>
+    ) => Promise<ApiResult<ProductBarcodeDraft>>;
     toggleActive: (id: number, isActive: boolean) => Promise<ApiResult<{ updated: boolean }>>;
     delete: (id: number) => Promise<ApiResult<{ deleted: boolean; archived: boolean }>>;
   };
@@ -470,6 +523,16 @@ export interface AppApi {
     ) => Promise<ApiResult<PurchaseRecord>>;
   };
 
+  supplierReturns: {
+    create: (input: {
+      supplierId: number;
+      supplierCreditNoteNumber?: string | null;
+      notes?: string | null;
+      lines: SupplierReturnLineInput[];
+    }) => Promise<ApiResult<SupplierReturnRecord>>;
+    list: (limit?: number) => Promise<ApiResult<SupplierReturnRecord[]>>;
+  };
+
   sales: {
     preview: (input: {
       items: CartLineInput[];
@@ -513,10 +576,11 @@ export interface AppApi {
 
   weighing: {
     listPorts: () => Promise<ApiResult<ScalePortInfo[]>>;
-    connect: (config: ScaleConfig) => Promise<ApiResult<void>>;
+    connect: (config: ScaleConfig) => Promise<ApiResult<{ connected: boolean }>>;
+    testConnection: (config: ScaleConfig) => Promise<ApiResult<{ tested: boolean }>>;
     disconnect: () => Promise<ApiResult<void>>;
     isConnected: () => Promise<ApiResult<boolean>>;
-    onReading: (callback: (reading: ScaleReading) => void) => () => void;
+    onReading: (callback: (event: ScaleEvent) => void) => () => void;
   };
 
   logs: {

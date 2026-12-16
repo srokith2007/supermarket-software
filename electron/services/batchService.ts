@@ -38,10 +38,35 @@ export function getBatchById(db: Database.Database, batchId: number): ProductBat
 }
 
 export function listBatchesForProduct(db: Database.Database, productId: number): ProductBatch[] {
-  const rows = db
-    .prepare('SELECT * FROM product_batches WHERE product_id = ? ORDER BY is_active DESC, id ASC')
-    .all(productId) as Array<Record<string, unknown>>;
-  return rows.map(mapBatchRow);
+  return listBatchesForProducts(db, [productId]).get(productId) ?? [];
+}
+
+export function listBatchesForProducts(
+  db: Database.Database,
+  productIds: number[],
+  sellableOnly = false
+): Map<number, ProductBatch[]> {
+  const grouped = new Map<number, ProductBatch[]>();
+  if (productIds.length === 0) return grouped;
+
+  const sellableFilter = sellableOnly ? 'AND is_active = 1 AND stock_qty > 0' : '';
+  for (let offset = 0; offset < productIds.length; offset += 900) {
+    const chunk = productIds.slice(offset, offset + 900);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = db.prepare(`
+      SELECT * FROM product_batches
+      WHERE product_id IN (${placeholders}) ${sellableFilter}
+      ORDER BY is_active DESC, id ASC
+    `).all(...chunk) as Array<Record<string, unknown>>;
+
+    for (const row of rows) {
+      const batch = mapBatchRow(row);
+      const batches = grouped.get(batch.productId) ?? [];
+      batches.push(batch);
+      grouped.set(batch.productId, batches);
+    }
+  }
+  return grouped;
 }
 
 export function saveBatch(input: {
