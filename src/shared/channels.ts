@@ -34,10 +34,11 @@ export const IPC = {
   PURCHASES_CREATE: 'purchases:create',
 
   SALES_PREVIEW: 'sales:preview',
-  SALES_CREATE: 'sales:create',
-  SALES_LIST: 'sales:list',
-  SALES_GET: 'sales:get',
-  SALES_CANCEL: 'sales:cancel',
+SALES_CREATE: 'sales:create',
+SALES_LIST: 'sales:list',
+SALES_REPORT_LIST: 'sales:report-list',
+SALES_GET: 'sales:get',
+SALES_CANCEL: 'sales:cancel',
 
   HELD_BILLS_LIST: 'heldBills:list',
   HELD_BILLS_SAVE: 'heldBills:save',

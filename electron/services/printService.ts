@@ -38,6 +38,53 @@ export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings):
     )
     .join('');
 
+  const paymentSummaryHtml = (() => {
+    if (sale.paymentMode === 'CASH') {
+      return `
+        <div class="tot-row">
+          <span>Payment Mode</span><span>CASH</span>
+        </div>
+        <div class="tot-row">
+          <span>Cash Received</span>
+          <span>${formatInrFromPaise(sale.cashAmountPaise)}</span>
+        </div>
+      `;
+    }
+
+    const method =
+      sale.digitalPaymentMethod === 'CREDIT_CARD'
+        ? 'Credit Card'
+        : sale.digitalPaymentMethod === 'DEBIT_CARD'
+          ? 'Debit Card'
+          : 'UPI';
+
+    if (sale.paymentMode === 'SPLIT') {
+      return `
+        <div class="tot-row">
+          <span>Payment Mode</span><span>SPLIT</span>
+        </div>
+        <div class="tot-row">
+          <span>Cash</span>
+          <span>${formatInrFromPaise(sale.cashAmountPaise)}</span>
+        </div>
+        <div class="tot-row">
+          <span>${method}</span>
+          <span>${formatInrFromPaise(sale.upiAmountPaise)}</span>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="tot-row">
+        <span>Payment Mode</span><span>DIGITAL</span>
+      </div>
+      <div class="tot-row">
+        <span>${method}</span>
+        <span>${formatInrFromPaise(sale.upiAmountPaise)}</span>
+      </div>
+    `;
+  })();
+
   const taxSummaryHtml =
     sale.igstPaise > 0
       ? `<div><span>IGST</span><span>${formatInrFromPaise(sale.igstPaise)}</span></div>`
@@ -113,7 +160,9 @@ export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings):
   <div class="tot-row"><span>Taxable</span><span>${formatInrFromPaise(sale.taxablePaise)}</span></div>
   ${taxSummaryHtml}
   ${sale.roundOffPaise !== 0 ? `<div class="tot-row"><span>Round Off</span><span>${formatInrFromPaise(sale.roundOffPaise)}</span></div>` : ''}
-  <div class="tot-row grand"><span>GRAND TOTAL</span><span>${formatInrFromPaise(sale.grandTotalPaise)}</span></div>
+    <div class="tot-row grand"><span>GRAND TOTAL</span><span>${formatInrFromPaise(sale.grandTotalPaise)}</span></div>
+  <div class="hr"></div>
+  ${paymentSummaryHtml}
   <div class="hr"></div>
   <div class="center" style="font-size: 10px;">Thank you for shopping with us!</div>
 </body>

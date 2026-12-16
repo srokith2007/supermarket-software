@@ -24,6 +24,10 @@ export function mapSqliteError(err: unknown): AppError {
   if (err instanceof AppError) return err;
   const e = err as { code?: string; message?: string };
   const msg = e?.message || 'Unexpected database error';
+  console.error('[DATABASE ERROR DETAILS]', {
+  code: e?.code,
+  message: msg,
+});
 
   if (e?.code === 'SQLITE_CONSTRAINT_UNIQUE' || msg.includes('UNIQUE constraint failed')) {
     return new AppError('DUPLICATE_RECORD', 'A record with this unique identifier already exists.', {

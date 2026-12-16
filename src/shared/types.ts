@@ -1,5 +1,5 @@
 
-export type PaymentMode = 'CASH' | 'DIGITAL';
+export type PaymentMode = 'CASH' | 'DIGITAL' | 'SPLIT';
 
 export type DigitalPaymentMethod =
   | 'UPI'
@@ -99,6 +99,14 @@ export interface ProductInput {
     sellingPricePaise: number;
     expiryDate?: string | null;
     isActive: boolean;
+  }>;
+    newBatches?: Array<{
+    batchCode?: string;
+    mrpPaise: number;
+    purchaseRatePaise: number;
+    sellingPricePaise: number;
+    openingQty: number;
+    expiryDate?: string | null;
   }>;
 }
 
@@ -224,14 +232,12 @@ export interface CreateSaleInput {
   customerPhone?: string;
   customerStateCode?: string;
 
-  // Only two payment modes for new sales.
   paymentMode: PaymentMode;
 
   cashAmountPaise: number;
   upiAmountPaise?: number;
-
-  // Digital payment details.
   digitalAmountPaise?: number;
+
   digitalConfirmed?: boolean;
   digitalPaymentMethod?: DigitalPaymentMethod;
 
@@ -271,8 +277,13 @@ export interface HeldBillInput {
   billDiscountPercent: number;
   customerName: string;
   customerPhone: string;
+
   paymentMode: PaymentMode;
   cashAmountPaise: number;
+
+  digitalAmountPaise?: number;
+  digitalConfirmed?: boolean;
+  digitalPaymentMethod?: DigitalPaymentMethod;
 }
 
 export interface HeldBillRecord extends HeldBillInput {
@@ -378,6 +389,7 @@ export interface ScalePortInfo {
   productId?: string;
 }
 
+
 export interface AppApi {
   auth: {
     status: () => Promise<ApiResult<AuthStatus>>;
@@ -407,18 +419,19 @@ export interface AppApi {
     delete: (id: number) => Promise<ApiResult<{ deleted: boolean; archived: boolean }>>;
   };
 
-  batches: {
-    save: (input: {
-      id?: number;
-      productId: number;
-      batchCode: string;
-      mrpPaise: number;
-      purchaseRatePaise: number;
-      sellingPricePaise: number;
-      expiryDate?: string | null;
-      isActive?: boolean;
-    }) => Promise<ApiResult<ProductBatch>>;
-  };
+ batches: {
+  save: (input: {
+    id?: number;
+    productId: number;
+    batchCode: string;
+    mrpPaise: number;
+    purchaseRatePaise: number;
+    sellingPricePaise: number;
+    expiryDate?: string | null;
+    isActive?: boolean;
+    openingQty?: number;
+  }) => Promise<ApiResult<ProductBatch>>;
+};
 
   stock: {
     adjust: (input: StockAdjustmentInput) =>
@@ -465,6 +478,7 @@ export interface AppApi {
     }) => Promise<ApiResult<SalePreview>>;
     create: (input: CreateSaleInput) => Promise<ApiResult<SaleRecord>>;
     list: (filter?: SalesListFilter) => Promise<ApiResult<SaleRecord[]>>;
+    listForReport: (filter?: SalesListFilter) => Promise<ApiResult<SaleRecord[]>>;
     getById: (id: number) => Promise<ApiResult<SaleRecord>>;
     cancel: (id: number, reason: string) => Promise<ApiResult<SaleRecord>>;
   };

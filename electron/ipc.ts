@@ -15,11 +15,17 @@ import {
   toggleProductActive,
   deleteProduct,
 } from './services/productService';
-import { saveBatch } from './services/batchService';
 import { adjustStock } from './services/stockService';
 import { listSuppliers, saveSupplier } from './services/supplierService';
 import { createPurchase, getPurchaseById, listPurchases, updatePurchaseSupplierInvoiceNumber, } from './services/purchaseService';
-import { cancelSale, createSale, getSaleById, listSales, previewSale } from './services/salesService';
+import {
+  cancelSale,
+  createSale,
+  getSaleById,
+  listSales,
+  listSalesForReport,
+  previewSale,
+} from './services/salesService';
 import {
   listHeldBills,
   saveHeldBill,
@@ -47,6 +53,10 @@ import {
   isScaleConnected,
 } from './weighing/scaleService';
 import { getLogFiles, writeLog } from './services/logService';
+import {
+  saveBatch,
+  createBatchWithOpeningStock,
+} from './services/batchService';
 
 type Listener = Parameters<typeof ipcMain.handle>[1];
 
@@ -109,10 +119,12 @@ export function registerIpcHandlers(): void {
 
 
   handle(IPC.BATCHES_SAVE, (_e, input) =>
-    wrapIpc(() => {
-      return saveBatch(input);
-    })
-  );
+  wrapIpc(() => {
+    return input.id
+      ? saveBatch(input)
+      : createBatchWithOpeningStock(input);
+  })
+);
 
   handle(IPC.STOCK_ADJUST, (_e, input) =>
     wrapIpc(() => {
@@ -189,6 +201,12 @@ export function registerIpcHandlers(): void {
       return listSales(filter);
     })
   );
+handle(IPC.SALES_REPORT_LIST, (_e, filter) =>
+  wrapIpc(() => {
+    return listSalesForReport(filter);
+  })
+);
+
   handle(IPC.SALES_GET, (_e, id: number) =>
     wrapIpc(() => {
       return getSaleById(id);

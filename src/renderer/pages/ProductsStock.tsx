@@ -1,4 +1,3 @@
-
 import React, { useEffect, useRef, useState } from 'react';
 import { Plus, SlidersHorizontal, Layers } from 'lucide-react';
 import { api, unwrap } from '../api';
@@ -13,29 +12,43 @@ export const ProductsStock: React.FC = () => {
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const searchRequestRef = useRef(0);
-// Edit Product modal
-const [editTarget, setEditTarget] = useState<Product | null>(null);
-const [editSku, setEditSku] = useState('');
-const [editBarcode, setEditBarcode] = useState('');
-const [editShortCode, setEditShortCode] = useState('');
-const [editName, setEditName] = useState('');
-const [editCategory, setEditCategory] = useState('');
-const [editUnit, setEditUnit] = useState('PCS');
-const [editGstRate, setEditGstRate] = useState('5');
-const [editTaxInclusive, setEditTaxInclusive] = useState(true);
-const [editHsnCode, setEditHsnCode] = useState('1905');
-const [editReorderLevel, setEditReorderLevel] = useState('10');
-const [savingEdit, setSavingEdit] = useState(false);
-const [editBatches, setEditBatches] = useState<
-  Array<{
-    id: number;
-    batchCode: string;
-    mrp: string;
-    purchaseRate: string;
-    sellingPrice: string;
-    expiryDate: string;
-  }>
->([]);
+
+  // Edit Product modal
+  const [editTarget, setEditTarget] = useState<Product | null>(null);
+  const [editSku, setEditSku] = useState('');
+  const [editBarcode, setEditBarcode] = useState('');
+  const [editShortCode, setEditShortCode] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editUnit, setEditUnit] = useState('PCS');
+  const [editGstRate, setEditGstRate] = useState('5');
+  const [editTaxInclusive, setEditTaxInclusive] = useState(true);
+  const [editHsnCode, setEditHsnCode] = useState('1905');
+  const [editReorderLevel, setEditReorderLevel] = useState('10');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [editBatches, setEditBatches] = useState<
+    Array<{
+      id: number;
+      batchCode: string;
+      mrp: string;
+      purchaseRate: string;
+      sellingPrice: string;
+      expiryDate: string;
+    }>
+  >([]);
+
+  const [newEditBatches, setNewEditBatches] = useState<
+    Array<{
+      batchCode: string;
+      mrp: string;
+      purchaseRate: string;
+      sellingPrice: string;
+      openingQty: string;
+      expiryDate: string;
+    }>
+  >([]);
+
   // Add Product modal
   const [showAddProduct, setShowAddProduct] = useState(false);
   const [sku, setSku] = useState('');
@@ -90,12 +103,47 @@ const [editBatches, setEditBatches] = useState<
     };
   }, [search]);
 
+    // Warn about products with the same normalized name and unit.
+  // This is a warning only; the user can still continue.
+  const confirmDuplicateProduct = async (
+    productName: string,
+    productUnit: string,
+    excludeProductId?: number
+  ): Promise<boolean> => {
+    const allProducts = unwrap(await api.products.list());
+
+    const normalize = (value: string) =>
+      value.trim().replace(/\s+/g, ' ').toLowerCase();
+
+    const duplicate = allProducts.find(
+      (p) =>
+        p.id !== excludeProductId &&
+        normalize(p.name) === normalize(productName) &&
+        normalize(p.unit) === normalize(productUnit)
+    );
+
+    if (!duplicate) return true;
+
+    return window.confirm(
+      `A product with the same name and unit already exists:\n\n` +
+      `Product: ${duplicate.name}\n` +
+      `Unit: ${duplicate.unit}\n` +
+      `SKU: ${duplicate.sku || 'N/A'}\n\n` +
+      `Do you still want to create/update this product?`
+    );
+  };
+
+  // Create Product
   const handleCreateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrMsg(null);
     setMsg(null);
 
-    try {
+        try {
+      const canContinue = await confirmDuplicateProduct(name, unit);
+
+      if (!canContinue) return;
+
       unwrap(
         await api.products.save({
           sku,
@@ -125,6 +173,7 @@ const [editBatches, setEditBatches] = useState<
       setShortCode('');
       setName('');
       setMsg('Product & opening batch saved.');
+
       await load(search.trim() || undefined);
     } catch (e) {
       setErrMsg((e as Error).message);
@@ -145,135 +194,205 @@ const [editBatches, setEditBatches] = useState<
 
     try {
       unwrap(await api.products.toggleActive(p.id, nextActive));
+
       setMsg(
         `${p.name} ${nextActive ? 'activated' : 'deactivated'} successfully.`
       );
+
       await load(search.trim() || undefined);
     } catch (e) {
       setErrMsg((e as Error).message);
     }
   };
 
-const openEditModal = (p: Product) => {
-  setEditTarget(p);
-  setEditSku(p.sku || '');
-  setEditBarcode(p.barcode || '');
-  setEditShortCode(p.shortCode || '');
-  setEditName(p.name);
-  setEditCategory(p.category);
-  setEditUnit(p.unit);
-  setEditGstRate(String(p.gstRatePercent));
-  setEditTaxInclusive(p.taxInclusive);
-  setEditHsnCode(p.hsnCode);
-  setEditReorderLevel(String(p.reorderLevel));
+  // Open Edit Product modal
+  const openEditModal = (p: Product) => {
+    setEditTarget(p);
+    setEditSku(p.sku || '');
+    setEditBarcode(p.barcode || '');
+    setEditShortCode(p.shortCode || '');
+    setEditName(p.name);
+    setEditCategory(p.category);
+    setEditUnit(p.unit);
+    setEditGstRate(String(p.gstRatePercent));
+    setEditTaxInclusive(p.taxInclusive);
+    setEditHsnCode(p.hsnCode);
+    setEditReorderLevel(String(p.reorderLevel));
+
     setEditBatches(
-    p.batches.map((b) => ({
-      id: b.id,
-      batchCode: b.batchCode,
-      mrp: (b.mrpPaise / 100).toFixed(2),
-      purchaseRate: (b.purchaseRatePaise / 100).toFixed(2),
-      sellingPrice: (b.sellingPricePaise / 100).toFixed(2),
-      expiryDate: b.expiryDate || '',
-    }))
-  );
-};
+      p.batches.map((b) => ({
+        id: b.id,
+        batchCode: b.batchCode,
+        mrp: (b.mrpPaise / 100).toFixed(2),
+        purchaseRate: (b.purchaseRatePaise / 100).toFixed(2),
+        sellingPrice: (b.sellingPricePaise / 100).toFixed(2),
+        expiryDate: b.expiryDate || '',
+      }))
+    );
 
+    setNewEditBatches([]);
+  };
 
-const handleEditProduct = async (e: React.FormEvent) => {
-  e.preventDefault();
-  if (!editTarget || savingEdit) return;
+  // Save product edits and create additional batches
+  const handleEditProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
 
-  setSavingEdit(true);
-  setErrMsg(null);
-  setMsg(null);
+    if (!editTarget || savingEdit) return;
 
-  try {
-    const batchUpdates = editBatches.map((batch) => {
-      const mrp = Number(batch.mrp);
-      const purchaseRate = Number(batch.purchaseRate);
-      const sellingPrice = Number(batch.sellingPrice);
+    setSavingEdit(true);
+    setErrMsg(null);
+    setMsg(null);
 
-      if (
-        !batch.batchCode.trim() ||
-        !Number.isFinite(mrp) || mrp < 0 ||
-        !Number.isFinite(purchaseRate) || purchaseRate < 0 ||
-        !Number.isFinite(sellingPrice) || sellingPrice < 0
-      ) {
-        throw new Error(`Invalid pricing details for batch ${batch.batchCode}.`);
-      }
-
-      const originalBatch = editTarget.batches.find(
-        (b) => b.id === batch.id
+        try {
+      const canContinue = await confirmDuplicateProduct(
+        editName,
+        editUnit,
+        editTarget.id
       );
 
-      if (!originalBatch) {
-        throw new Error('Batch not found. Please reopen Edit Product.');
-      }
+      if (!canContinue) return;
 
-      return {
-        id: batch.id,
-        batchCode: batch.batchCode.trim(),
-        mrpPaise: Math.round(mrp * 100),
-        purchaseRatePaise: Math.round(purchaseRate * 100),
-        sellingPricePaise: Math.round(sellingPrice * 100),
-        expiryDate: batch.expiryDate || null,
-        isActive: originalBatch.isActive,
-      };
-    });
+      // Validate existing batch pricing
+      const batchUpdates = editBatches.map((batch) => {
+        const mrp = Number(batch.mrp);
+        const purchaseRate = Number(batch.purchaseRate);
+        const sellingPrice = Number(batch.sellingPrice);
 
-    unwrap(
-      await api.products.save({
-        id: editTarget.id,
-        sku: editSku,
-        barcode: editBarcode || null,
-        shortCode: editShortCode || null,
-        name: editName,
-        category: editCategory,
-        unit: editUnit,
-        gstRatePercent: Number(editGstRate),
-        taxInclusive: editTaxInclusive,
-        hsnCode: editHsnCode,
-        reorderLevel: Number(editReorderLevel),
-        batchUpdates,
-      })
+        if (
+          !batch.batchCode.trim() ||
+          !Number.isFinite(mrp) || mrp < 0 ||
+          !Number.isFinite(purchaseRate) || purchaseRate < 0 ||
+          !Number.isFinite(sellingPrice) || sellingPrice < 0
+        ) {
+          throw new Error(
+            `Invalid pricing details for batch ${batch.batchCode}.`
+          );
+        }
+
+        const originalBatch = editTarget.batches.find(
+          (b) => b.id === batch.id
+        );
+
+        if (!originalBatch) {
+          throw new Error('Batch not found. Please reopen Edit Product.');
+        }
+
+        return {
+          id: batch.id,
+          batchCode: batch.batchCode.trim(),
+          mrpPaise: Math.round(mrp * 100),
+          purchaseRatePaise: Math.round(purchaseRate * 100),
+          sellingPricePaise: Math.round(sellingPrice * 100),
+          expiryDate: batch.expiryDate || null,
+          isActive: originalBatch.isActive,
+        };
+      });
+
+      // Validate all new batches before saving
+      const batchesToCreate = newEditBatches.map((batch, index) => {
+        const mrp = Number(batch.mrp);
+        const purchaseRate = Number(batch.purchaseRate);
+        const sellingPrice = Number(batch.sellingPrice);
+        const openingQty = Number(batch.openingQty);
+
+        if (
+          batch.mrp.trim() === '' ||
+          batch.purchaseRate.trim() === '' ||
+          batch.sellingPrice.trim() === '' ||
+          batch.openingQty.trim() === '' ||
+          !Number.isFinite(mrp) || mrp < 0 ||
+          !Number.isFinite(purchaseRate) || purchaseRate < 0 ||
+          !Number.isFinite(sellingPrice) || sellingPrice < 0 ||
+          !Number.isFinite(openingQty) || openingQty < 0
+        ) {
+          throw new Error(`Invalid details for new batch ${index + 1}.`);
+        }
+
+        return {
+          batchCode: batch.batchCode.trim(),
+          mrpPaise: Math.round(mrp * 100),
+          purchaseRatePaise: Math.round(purchaseRate * 100),
+          sellingPricePaise: Math.round(sellingPrice * 100),
+          openingQty,
+          expiryDate: batch.expiryDate || null,
+        };
+      });
+      console.log('EDIT PRODUCT DEBUG', {
+  id: editTarget.id,
+  sku: editSku,
+  barcode: editBarcode,
+  shortCode: editShortCode,
+  batchUpdates,
+  newBatches: batchesToCreate,
+});
+      // Save product details and existing batch price updates
+      unwrap(
+        await api.products.save({
+          id: editTarget.id,
+          sku: editSku,
+          barcode: editBarcode || null,
+          shortCode: editShortCode || null,
+          name: editName,
+          category: editCategory,
+          unit: editUnit,
+          gstRatePercent: Number(editGstRate),
+          taxInclusive: editTaxInclusive,
+          hsnCode: editHsnCode,
+          reorderLevel: Number(editReorderLevel),
+          batchUpdates,
+          newBatches: batchesToCreate,
+        })
+      );
+
+      // Create new batches with their own opening stock
+      
+
+      const addedCount = batchesToCreate.length;
+
+      setEditTarget(null);
+      setNewEditBatches([]);
+
+      setMsg(
+        addedCount > 0
+          ? `${editName} updated and ${addedCount} new batch(es) added.`
+          : `${editName} updated successfully.`
+      );
+
+      await load(search.trim() || undefined);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  // Delete product
+  const handleDeleteProduct = async (p: Product) => {
+    const confirmed = window.confirm(
+      `Are you sure you want to delete "${p.name}"?\n\nProducts with sales, purchase or stock history will be archived to preserve records.`
     );
 
-    setEditTarget(null);
-    setMsg(`${editName} updated successfully.`);
-    await load(search.trim() || undefined);
-  } catch (e) {
-    setErrMsg((e as Error).message);
-  } finally {
-    setSavingEdit(false);
-  }
-};
+    if (!confirmed) return;
 
+    setErrMsg(null);
+    setMsg(null);
 
-const handleDeleteProduct = async (p: Product) => {
-  const confirmed = window.confirm(
-    `Are you sure you want to delete "${p.name}"?\n\nProducts with sales, purchase or stock history will be archived to preserve records.`
-  );
+    try {
+      const result = unwrap(await api.products.delete(p.id));
 
-  if (!confirmed) return;
+      setMsg(
+        result.archived
+          ? `${p.name} deleted from active inventory. Historical records preserved.`
+          : `${p.name} permanently deleted.`
+      );
 
-  setErrMsg(null);
-  setMsg(null);
+      await load(search.trim() || undefined);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    }
+  };
 
-  try {
-    const result = unwrap(await api.products.delete(p.id));
-
-    setMsg(
-      result.archived
-        ? `${p.name} deleted from active inventory. Historical records preserved.`
-        : `${p.name} permanently deleted.`
-    );
-
-    await load(search.trim() || undefined);
-  } catch (e) {
-    setErrMsg((e as Error).message);
-  }
-};
-
+  // Open Stock Adjustment modal
   const openAdjustModal = (p: Product) => {
     setAdjustTarget(p);
     setAdjBatchId(p.batches[0]?.id || 0);
@@ -282,8 +401,10 @@ const handleDeleteProduct = async (p: Product) => {
     setAdjNotes('');
   };
 
+  // Save Stock Adjustment
   const handleSaveAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
+
     if (!adjustTarget || !adjBatchId) return;
 
     setErrMsg(null);
@@ -302,6 +423,7 @@ const handleDeleteProduct = async (p: Product) => {
 
       setAdjustTarget(null);
       setMsg('Stock adjustment recorded.');
+
       await load(search.trim() || undefined);
     } catch (e) {
       setErrMsg((e as Error).message);
@@ -348,6 +470,7 @@ const handleDeleteProduct = async (p: Product) => {
         </div>
       )}
 
+      {/* Product Inventory Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <table className="w-full text-left text-xs tabular-nums">
           <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
@@ -427,23 +550,23 @@ const handleDeleteProduct = async (p: Product) => {
 
                 <td className="py-3 px-4">
                   <div className="flex items-center justify-end gap-2">
-  <button
-    type="button"
-    onClick={() => openEditModal(p)}
-    disabled={!p.isActive}
-    className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-xs font-medium text-slate-700 disabled:opacity-40"
-  >
-    Edit
-  </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(p)}
+                      disabled={!p.isActive}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-xs font-medium text-slate-700 disabled:opacity-40"
+                    >
+                      Edit
+                    </button>
 
-  <button
-    type="button"
-    onClick={() => handleDeleteProduct(p)}
-    className="px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-xs font-medium"
-  >
-    Delete
-  </button>
-</div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteProduct(p)}
+                      className="px-2.5 py-1.5 rounded-lg border border-red-300 text-red-700 hover:bg-red-50 text-xs font-medium"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -625,6 +748,17 @@ const handleDeleteProduct = async (p: Product) => {
             </div>
           </div>
 
+          {purRupees !== '' &&
+            sellRupees !== '' &&
+            Number.isFinite(Number(purRupees)) &&
+            Number.isFinite(Number(sellRupees)) &&
+            Number(purRupees) > Number(sellRupees) && (
+              <p className="text-xs text-amber-700">
+                Warning: Purchase rate is higher than selling price.
+                You may incur a loss.
+              </p>
+            )}
+
           <div className="flex items-center justify-between pt-2">
             <label className="inline-flex items-center gap-2">
               <input
@@ -665,217 +799,405 @@ const handleDeleteProduct = async (p: Product) => {
         </form>
       </Modal>
 
-{/* Edit Product Modal */}
-<Modal
-  open={!!editTarget}
-  onClose={() => setEditTarget(null)}
-  title="Edit Product"
->
-  <form onSubmit={handleEditProduct} className="space-y-4">
-    <div>
-      <label className="block text-sm font-medium mb-1">Product Name</label>
-      <input
-        required
-        value={editName}
-        onChange={(e) => setEditName(e.target.value)}
-        className="w-full border rounded-lg px-3 py-2"
-      />
-    </div>
-
-    <div className="grid grid-cols-2 gap-3">
-      <div>
-        <label className="block text-sm font-medium mb-1">SKU</label>
-        <input
-          value={editSku}
-          onChange={(e) => setEditSku(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        />
-      </div>
-      <div>
-        <label className="block text-sm font-medium mb-1">Barcode</label>
-        <input
-          value={editBarcode}
-          onChange={(e) => setEditBarcode(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        />
-      </div>
-    </div>
-
-    <div className="grid grid-cols-2 gap-3">
-      <div>
-        <label className="block text-sm font-medium mb-1">Short Code</label>
-        <input
-          value={editShortCode}
-          onChange={(e) => setEditShortCode(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        />
-      </div>
-      <div>
-        <label className="block text-sm font-medium mb-1">Category</label>
-        <input
-          required
-          value={editCategory}
-          onChange={(e) => setEditCategory(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        />
-      </div>
-    </div>
-
-    <div className="grid grid-cols-2 gap-3">
-      <div>
-        <label className="block text-sm font-medium mb-1">Unit</label>
-        <input
-          required
-          value={editUnit}
-          onChange={(e) => setEditUnit(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        />
-      </div>
-      <div>
-        <label className="block text-sm font-medium mb-1">GST Rate (%)</label>
-        <select
-          value={editGstRate}
-          onChange={(e) => setEditGstRate(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        >
-          {[0, 5, 12, 18, 28, 40].map((rate) => (
-            <option key={rate} value={rate}>{rate}%</option>
-          ))}
-        </select>
-      </div>
-    </div>
-
-    <div className="grid grid-cols-2 gap-3">
-      <div>
-        <label className="block text-sm font-medium mb-1">HSN Code</label>
-        <input
-          value={editHsnCode}
-          onChange={(e) => setEditHsnCode(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        />
-      </div>
-      <div>
-        <label className="block text-sm font-medium mb-1">Reorder Level</label>
-        <input
-          type="number"
-          min="0"
-          value={editReorderLevel}
-          onChange={(e) => setEditReorderLevel(e.target.value)}
-          className="w-full border rounded-lg px-3 py-2"
-        />
-      </div>
-    </div>
-    {/* Batch Pricing */}
-<div className="border rounded-lg p-3 space-y-3">
-  <h3 className="font-semibold text-sm">Batch Pricing</h3>
-
-  {editBatches.length === 0 ? (
-    <p className="text-sm text-gray-500">
-      No batches available for this product.
-    </p>
-  ) : (
-    editBatches.map((batch, index) => (
-      <div key={batch.id} className="border rounded-lg p-3 space-y-2">
-        <p className="font-medium text-sm">
-          {batch.batchCode || `Batch ${index + 1}`}
-        </p>
-
-        <div className="grid grid-cols-3 gap-2">
-          <div>
-            <label className="text-xs">MRP (₹)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={batch.mrp}
-              onChange={(e) =>
-                setEditBatches((prev) =>
-                  prev.map((b) =>
-                    b.id === batch.id ? { ...b, mrp: e.target.value } : b
-                  )
-                )
-              }
-              className="w-full border rounded px-2 py-2 text-sm"
-            />
-          </div>
-
-          <div>
-            <label className="text-xs">Purchase (₹)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={batch.purchaseRate}
-              onChange={(e) =>
-                setEditBatches((prev) =>
-                  prev.map((b) =>
-                    b.id === batch.id ? { ...b, purchaseRate: e.target.value } : b
-                  )
-                )
-              }
-              className="w-full border rounded px-2 py-2 text-sm"
-            />
-          </div>
-
-          <div>
-            <label className="text-xs">Selling (₹)</label>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={batch.sellingPrice}
-              onChange={(e) =>
-                setEditBatches((prev) =>
-                  prev.map((b) =>
-                    b.id === batch.id ? { ...b, sellingPrice: e.target.value } : b
-                  )
-                )
-              }
-              className="w-full border rounded px-2 py-2 text-sm"
-            />
-          </div>
-        </div>
-        {Number(batch.purchaseRate) > Number(batch.sellingPrice) &&
- Number.isFinite(Number(batch.purchaseRate)) &&
- Number.isFinite(Number(batch.sellingPrice)) && (
-  <p className="text-sm text-amber-600">
-    Warning: Purchase rate is higher than selling price. You may incur a loss.
-  </p>
-)}
-      </div>
-    ))
-  )}
-</div>
-
-    <label className="flex items-center gap-2 text-sm">
-      <input
-        type="checkbox"
-        checked={editTaxInclusive}
-        onChange={(e) => setEditTaxInclusive(e.target.checked)}
-      />
-      Selling price is inclusive of GST
-    </label>
-
-    <div className="flex justify-end gap-2 pt-2">
-      <button
-        type="button"
-        onClick={() => setEditTarget(null)}
-        className="px-4 py-2 rounded-lg border"
+      {/* Edit Product Modal */}
+      <Modal
+        open={!!editTarget}
+        onClose={() => setEditTarget(null)}
+        title="Edit Product"
       >
-        Cancel
-      </button>
-      <button
-        type="submit"
-        disabled={savingEdit}
-        className="px-4 py-2 rounded-lg bg-blue-600 text-white disabled:opacity-50"
-      >
-        {savingEdit ? 'Saving...' : 'Save Changes'}
-      </button>
-    </div>
-  </form>
-</Modal>
+        <form onSubmit={handleEditProduct} className="space-y-4">
+          <div>
+            <label className="block text-sm font-medium mb-1">Product Name</label>
+            <input
+              required
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="w-full border rounded-lg px-3 py-2"
+            />
+          </div>
 
-     
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-sm font-medium mb-1">SKU</label>
+              <input
+                value={editSku}
+                onChange={(e) => setEditSku(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium mb-1">Barcode</label>
+              <input
+                value={editBarcode}
+                onChange={(e) => setEditBarcode(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-sm font-medium mb-1">Short Code</label>
+              <input
+                value={editShortCode}
+                onChange={(e) => setEditShortCode(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium mb-1">Category</label>
+              <input
+                required
+                value={editCategory}
+                onChange={(e) => setEditCategory(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-sm font-medium mb-1">Unit</label>
+              <input
+                required
+                value={editUnit}
+                onChange={(e) => setEditUnit(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium mb-1">GST Rate (%)</label>
+              <select
+                value={editGstRate}
+                onChange={(e) => setEditGstRate(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              >
+                {[0, 5, 12, 18, 28, 40].map((rate) => (
+                  <option key={rate} value={rate}>{rate}%</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-sm font-medium mb-1">HSN Code</label>
+              <input
+                value={editHsnCode}
+                onChange={(e) => setEditHsnCode(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium mb-1">Reorder Level</label>
+              <input
+                type="number"
+                min="0"
+                value={editReorderLevel}
+                onChange={(e) => setEditReorderLevel(e.target.value)}
+                className="w-full border rounded-lg px-3 py-2"
+              />
+            </div>
+          </div>
+
+          {/* Batch Pricing */}
+          <div className="border rounded-lg p-3 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-sm">Batch Pricing</h3>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setNewEditBatches((prev) => [
+                    ...prev,
+                    {
+                      batchCode: '',
+                      mrp: '',
+                      purchaseRate: '',
+                      sellingPrice: '',
+                      openingQty: '0',
+                      expiryDate: '',
+                    },
+                  ])
+                }
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+              >
+                <Plus className="inline w-3 h-3 mr-1" />
+                Add Another Batch
+              </button>
+            </div>
+
+            {/* Existing batches */}
+            {editBatches.length === 0 ? (
+              <p className="text-sm text-gray-500">
+                No batches available for this product.
+              </p>
+            ) : (
+              editBatches.map((batch) => (
+                <div key={batch.id} className="border rounded-lg p-3 space-y-2">
+                  <p className="font-medium text-sm">{batch.batchCode}</p>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="text-xs">MRP (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={batch.mrp}
+                        onChange={(e) =>
+                          setEditBatches((prev) =>
+                            prev.map((b) =>
+                              b.id === batch.id
+                                ? { ...b, mrp: e.target.value }
+                                : b
+                            )
+                          )
+                        }
+                        className="w-full border rounded px-2 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-xs">Purchase (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={batch.purchaseRate}
+                        onChange={(e) =>
+                          setEditBatches((prev) =>
+                            prev.map((b) =>
+                              b.id === batch.id
+                                ? { ...b, purchaseRate: e.target.value }
+                                : b
+                            )
+                          )
+                        }
+                        className="w-full border rounded px-2 py-2 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-xs">Selling (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={batch.sellingPrice}
+                        onChange={(e) =>
+                          setEditBatches((prev) =>
+                            prev.map((b) =>
+                              b.id === batch.id
+                                ? { ...b, sellingPrice: e.target.value }
+                                : b
+                            )
+                          )
+                        }
+                        className="w-full border rounded px-2 py-2 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  {Number(batch.purchaseRate) > Number(batch.sellingPrice) &&
+                    Number.isFinite(Number(batch.purchaseRate)) &&
+                    Number.isFinite(Number(batch.sellingPrice)) && (
+                      <p className="text-sm text-amber-600">
+                        Warning: Purchase rate is higher than selling price. You may incur a loss.
+                      </p>
+                    )}
+                </div>
+              ))
+            )}
+
+            {/* New batches */}
+            {newEditBatches.map((batch, index) => (
+              <div
+                key={`new-batch-${index}`}
+                className="border border-emerald-200 bg-emerald-50/40 rounded-lg p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <p className="font-medium text-sm">
+                    New Batch {index + 1}
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewEditBatches((prev) =>
+                        prev.filter((_, i) => i !== index)
+                      )
+                    }
+                    className="text-xs text-red-600 hover:text-red-700"
+                  >
+                    Remove
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-xs">Batch Code (blank = auto)</label>
+                    <input
+                      value={batch.batchCode}
+                      onChange={(e) =>
+                        setNewEditBatches((prev) =>
+                          prev.map((b, i) =>
+                            i === index
+                              ? { ...b, batchCode: e.target.value }
+                              : b
+                          )
+                        )
+                      }
+                      placeholder="Auto: B-01"
+                      className="w-full border rounded px-2 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs">MRP (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={batch.mrp}
+                      onChange={(e) =>
+                        setNewEditBatches((prev) =>
+                          prev.map((b, i) =>
+                            i === index
+                              ? { ...b, mrp: e.target.value }
+                              : b
+                          )
+                        )
+                      }
+                      className="w-full border rounded px-2 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs">Purchase Rate (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={batch.purchaseRate}
+                      onChange={(e) =>
+                        setNewEditBatches((prev) =>
+                          prev.map((b, i) =>
+                            i === index
+                              ? { ...b, purchaseRate: e.target.value }
+                              : b
+                          )
+                        )
+                      }
+                      className="w-full border rounded px-2 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs">Selling Price (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={batch.sellingPrice}
+                      onChange={(e) =>
+                        setNewEditBatches((prev) =>
+                          prev.map((b, i) =>
+                            i === index
+                              ? { ...b, sellingPrice: e.target.value }
+                              : b
+                          )
+                        )
+                      }
+                      className="w-full border rounded px-2 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs">Opening Stock</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={batch.openingQty}
+                      onChange={(e) =>
+                        setNewEditBatches((prev) =>
+                          prev.map((b, i) =>
+                            i === index
+                              ? { ...b, openingQty: e.target.value }
+                              : b
+                          )
+                        )
+                      }
+                      className="w-full border rounded px-2 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs">Expiry Date</label>
+                    <input
+                      type="date"
+                      value={batch.expiryDate}
+                      onChange={(e) =>
+                        setNewEditBatches((prev) =>
+                          prev.map((b, i) =>
+                            i === index
+                              ? { ...b, expiryDate: e.target.value }
+                              : b
+                          )
+                        )
+                      }
+                      className="w-full border rounded px-2 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+
+                {batch.purchaseRate !== '' &&
+                  batch.sellingPrice !== '' &&
+                  Number(batch.purchaseRate) > Number(batch.sellingPrice) && (
+                    <p className="text-xs text-amber-700">
+                      Warning: Purchase rate is higher than selling price. You may incur a loss.
+                    </p>
+                  )}
+              </div>
+            ))}
+          </div>
+
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={editTaxInclusive}
+              onChange={(e) => setEditTaxInclusive(e.target.checked)}
+            />
+            Selling price is inclusive of GST
+          </label>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setEditTarget(null);
+                setNewEditBatches([]);
+              }}
+              className="px-4 py-2 rounded-lg border"
+            >
+              Cancel
+            </button>
+
+            <button
+              type="submit"
+              disabled={savingEdit}
+              className="px-4 py-2 rounded-lg bg-blue-600 text-white disabled:opacity-50"
+            >
+              {savingEdit ? 'Saving...' : 'Save Changes'}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

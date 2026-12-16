@@ -64,12 +64,14 @@ const api: AppApi = {
   },
 
   sales: {
-    preview: (input) => ipcRenderer.invoke(IPC.SALES_PREVIEW, input),
-    create: (input) => ipcRenderer.invoke(IPC.SALES_CREATE, input),
-    list: (filter) => ipcRenderer.invoke(IPC.SALES_LIST, filter),
-    getById: (id) => ipcRenderer.invoke(IPC.SALES_GET, id),
-    cancel: (id, reason) => ipcRenderer.invoke(IPC.SALES_CANCEL, id, reason),
-  },
+  preview: (input) => ipcRenderer.invoke(IPC.SALES_PREVIEW, input),
+  create: (input) => ipcRenderer.invoke(IPC.SALES_CREATE, input),
+  list: (filter) => ipcRenderer.invoke(IPC.SALES_LIST, filter),
+  listForReport: (filter) =>
+    ipcRenderer.invoke(IPC.SALES_REPORT_LIST, filter),
+  getById: (id) => ipcRenderer.invoke(IPC.SALES_GET, id),
+  cancel: (id, reason) => ipcRenderer.invoke(IPC.SALES_CANCEL, id, reason),
+},
 
   heldBills: {
     list: () => ipcRenderer.invoke(IPC.HELD_BILLS_LIST),

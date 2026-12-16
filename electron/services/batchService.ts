@@ -9,6 +9,8 @@ import {
   validateStockReason,
 } from './validation';
 import type { ProductBatch, StockAdjustmentInput, StockReason } from '../../src/shared/types';
+import { resolveBatchCode } from './sequences';
+
 
 function mapBatchRow(r: Record<string, unknown>): ProductBatch {
   return {
@@ -57,9 +59,7 @@ export function saveBatch(input: {
   const mrpPaise = requireNonNegativePaise(input.mrpPaise, 'MRP');
   const purchaseRatePaise = requireNonNegativePaise(input.purchaseRatePaise, 'Purchase rate');
   const sellingPricePaise = requireNonNegativePaise(input.sellingPricePaise, 'Selling price');
-  if (sellingPricePaise > mrpPaise && mrpPaise > 0) {
-    throw new AppError('VALIDATION_ERROR', 'Selling price cannot exceed MRP.');
-  }
+ 
 
   const db = getDb();
   const prod = db.prepare('SELECT id FROM products WHERE id = ?').get(productId);
@@ -89,6 +89,81 @@ export function saveBatch(input: {
   const newId = Number(res.lastInsertRowid);
   writeAuditLog('BATCH_CREATED', 'BATCH', newId, { productId, batchCode });
   return getBatchById(db, newId);
+}
+
+export function createBatchWithOpeningStock(input: {
+  productId: number;
+  batchCode?: string;
+  mrpPaise: number;
+  purchaseRatePaise: number;
+  sellingPricePaise: number;
+  openingQty: number;
+  expiryDate?: string | null;
+}): ProductBatch {
+  const productId = requirePositiveId(input.productId, 'productId');
+  const mrpPaise = requireNonNegativePaise(input.mrpPaise, 'MRP');
+  const purchaseRatePaise = requireNonNegativePaise(input.purchaseRatePaise, 'Purchase rate');
+  const sellingPricePaise = requireNonNegativePaise(input.sellingPricePaise, 'Selling price');
+  const openingQty = Number(input.openingQty);
+
+  if (!Number.isFinite(openingQty) || openingQty < 0) {
+    throw new AppError('VALIDATION_ERROR', 'Opening stock must be zero or greater.');
+  }
+
+ 
+
+  const db = getDb();
+  let createdBatch!: ProductBatch;
+
+  const tx = db.transaction(() => {
+    const product = db.prepare('SELECT id FROM products WHERE id = ?').get(productId);
+    if (!product) {
+      throw new AppError('NOT_FOUND', 'Product does not exist.');
+    }
+
+    const batchCode = resolveBatchCode(db, productId, input.batchCode);
+    const now = new Date().toISOString();
+
+    const result = db.prepare(`
+      INSERT INTO product_batches (
+        product_id, batch_code, mrp_paise, purchase_rate_paise,
+        selling_price_paise, stock_qty, expiry_date, is_active, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, 0, ?, 1, ?)
+    `).run(
+      productId,
+      batchCode,
+      mrpPaise,
+      purchaseRatePaise,
+      sellingPricePaise,
+      input.expiryDate || null,
+      now
+    );
+
+    const batchId = Number(result.lastInsertRowid);
+
+    if (openingQty > 0) {
+      applyStockDeltaInTx(db, {
+        productId,
+        batchId,
+        deltaQty: openingQty,
+        reason: 'OPENING',
+        refType: 'OPENING_BATCH',
+        notes: 'Opening stock for newly created batch',
+      });
+    }
+
+    writeAuditLog('BATCH_CREATED', 'BATCH', batchId, {
+      productId,
+      batchCode,
+      openingQty,
+    });
+
+    createdBatch = getBatchById(db, batchId);
+  });
+
+  tx();
+  return createdBatch;
 }
 
 export function applyStockDeltaInTx(

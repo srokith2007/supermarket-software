@@ -326,10 +326,76 @@ export function createSale(input: CreateSaleInput): SaleRecord {
       }
 
       digitalPaymentMethod = input.digitalPaymentMethod;
+        } else if (input.paymentMode === 'SPLIT') {
+      if (cashPaise <= 0 || digitalPaise <= 0) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Split payment must contain both a cash amount and a digital amount.'
+        );
+      }
+
+      if (cashPaise + digitalPaise !== preview.grandTotalPaise) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Cash and digital amounts together must exactly equal the bill total.'
+        );
+      }
+
+      if (!input.digitalConfirmed) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Confirm that the digital payment was received before completing the bill.'
+        );
+      }
+
+      if (
+        !input.digitalPaymentMethod ||
+        !validDigitalMethods.includes(input.digitalPaymentMethod)
+      ) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Select UPI, Credit Card, or Debit Card as the digital payment method.'
+        );
+      }
+
+      digitalPaymentMethod = input.digitalPaymentMethod;
+        } else if (input.paymentMode === 'SPLIT') {
+      if (cashPaise <= 0 || digitalPaise <= 0) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Split payment must contain both a cash amount and a digital amount.'
+        );
+      }
+
+      if (cashPaise + digitalPaise !== preview.grandTotalPaise) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Cash and digital amounts together must exactly equal the bill total.'
+        );
+      }
+
+      if (!input.digitalConfirmed) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Confirm that the digital payment was received before completing the bill.'
+        );
+      }
+
+      if (
+        !input.digitalPaymentMethod ||
+        !validDigitalMethods.includes(input.digitalPaymentMethod)
+      ) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          'Select UPI, Credit Card, or Debit Card as the digital payment method.'
+        );
+      }
+
+      digitalPaymentMethod = input.digitalPaymentMethod;
     } else {
       throw new AppError(
         'PAYMENT_MISMATCH',
-        'Only Cash and Digital payment methods are accepted for new sales.'
+        'Invalid payment method.'
       );
     }
 
@@ -457,10 +523,13 @@ export function createSale(input: CreateSaleInput): SaleRecord {
 
   tx();
 
-  writeAuditLog('SALE_CREATED', 'SALE', saleId, {
+    writeAuditLog('SALE_CREATED', 'SALE', saleId, {
     paymentMode: input.paymentMode,
+    cashAmountPaise: cashPaise,
+    digitalAmountPaise: digitalPaise,
     digitalPaymentMethod:
-      input.paymentMode === 'DIGITAL'
+      input.paymentMode === 'DIGITAL' ||
+      input.paymentMode === 'SPLIT'
         ? input.digitalPaymentMethod
         : null,
   });
@@ -545,63 +614,6 @@ export function getSaleById(id: number): SaleRecord {
   return mapSaleRow(db, r);
 }
 
-export function listSales(filter: SalesListFilter = {}): SaleRecord[] {
-  const db = getDb();
-  const clauses: string[] = [];
-  const params: unknown[] = [];
-
-  if (filter.status && filter.status !== 'ALL') {
-    clauses.push('status = ?');
-    params.push(filter.status);
-  }
-
-  if (filter.customerType === 'WALK_IN') {
-    clauses.push("(customer_name IS NULL OR TRIM(customer_name) = '')");
-  } else if (filter.customerType === 'REGISTERED') {
-    clauses.push("(customer_name IS NOT NULL AND TRIM(customer_name) != '')");
-  }
-
-  if (filter.paymentMode === 'DIGITAL') {
-    clauses.push("payment_mode IN ('DIGITAL', 'UPI')");
-  } else if (filter.paymentMode && filter.paymentMode !== 'ALL') {
-    clauses.push('payment_mode = ?');
-    params.push(filter.paymentMode);
-  }
-
-  if (filter.search?.trim()) {
-    const like = `%${filter.search.trim()}%`;
-
-    clauses.push(
-      "(invoice_number LIKE ? OR COALESCE(customer_name, '') LIKE ? OR COALESCE(customer_phone, '') LIKE ? OR COALESCE(upi_txn_ref, '') LIKE ?)"
-    );
-
-    params.push(like, like, like, like);
-  }
-
-  if (filter.dateFrom) {
-    clauses.push('substr(created_at, 1, 10) >= ?');
-    params.push(filter.dateFrom);
-  }
-
-  if (filter.dateTo) {
-    clauses.push('substr(created_at, 1, 10) <= ?');
-    params.push(filter.dateTo);
-  }
-
-  const whereSql =
-    clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-
-  const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
-  params.push(limit);
-
-  const rows = db
-    .prepare(
-      `SELECT * FROM sales ${whereSql} ORDER BY id DESC LIMIT ?`
-    )
-    .all(...params) as Array<Record<string, unknown>>;
-
-  return rows.map((r) => mapSaleRow(db, r));
-}
 
 export function cancelSale(id: number, reason: string): SaleRecord {
   const sid = requirePositiveId(id, 'saleId');
@@ -642,4 +654,91 @@ export function cancelSale(id: number, reason: string): SaleRecord {
   });
 
   return getSaleById(sid);
+}
+
+
+function buildSalesListQuery(filter: SalesListFilter = {}) {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+
+  if (filter.status && filter.status !== 'ALL') {
+    clauses.push('status = ?');
+    params.push(filter.status);
+  }
+
+  if (filter.customerType === 'WALK_IN') {
+    clauses.push("(customer_name IS NULL OR TRIM(customer_name) = '')");
+  } else if (filter.customerType === 'REGISTERED') {
+    clauses.push("(customer_name IS NOT NULL AND TRIM(customer_name) != '')");
+  }
+
+  if (filter.paymentMode === 'DIGITAL') {
+    clauses.push("payment_mode IN ('DIGITAL', 'UPI')");
+  } else if (filter.paymentMode && filter.paymentMode !== 'ALL') {
+    clauses.push('payment_mode = ?');
+    params.push(filter.paymentMode);
+  }
+
+  if (filter.search?.trim()) {
+    const like = `%${filter.search.trim()}%`;
+
+    clauses.push(
+      "(invoice_number LIKE ? OR COALESCE(customer_name, '') LIKE ? OR COALESCE(customer_phone, '') LIKE ? OR COALESCE(upi_txn_ref, '') LIKE ?)"
+    );
+
+    params.push(like, like, like, like);
+  }
+
+  if (filter.dateFrom) {
+  clauses.push(
+    "date(datetime(created_at, '+5 hours', '+30 minutes')) >= ?"
+  );
+  params.push(filter.dateFrom);
+}
+
+if (filter.dateTo) {
+  clauses.push(
+    "date(datetime(created_at, '+5 hours', '+30 minutes')) <= ?"
+  );
+  params.push(filter.dateTo);
+}
+
+  const whereSql =
+    clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+
+  return { whereSql, params };
+}
+
+export function listSales(filter: SalesListFilter = {}): SaleRecord[] {
+  const db = getDb();
+  const { whereSql, params } = buildSalesListQuery(filter);
+
+  const limit = Math.max(1, Math.min(500, filter.limit ?? 100));
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM sales ${whereSql} ORDER BY id DESC LIMIT ?`
+    )
+    .all(...params, limit) as Array<Record<string, unknown>>;
+
+  return rows.map((r) => mapSaleRow(db, r));
+}
+
+/**
+ * Returns every sale matching the supplied filters.
+ * Used for printable reports, not the normal Sales History list.
+ */
+export function listSalesForReport(
+  filter: SalesListFilter = {}
+): SaleRecord[] {
+  const db = getDb();
+  const { whereSql, params } = buildSalesListQuery(filter);
+
+  const rows = db
+    .prepare(
+      `SELECT * FROM sales ${whereSql} ORDER BY id DESC`
+    )
+    .all(...params) as Array<Record<string, unknown>>;
+
+  return rows.map((r) => mapSaleRow(db, r));
 }

@@ -18,6 +18,7 @@ const { canAccess } = get('services/auth/permissions');
 const { IPC } = require(path.join(out, 'src/shared/channels'));
 const pin = get('services/security');
 const settings = get('services/settingsService');
+const products = get('services/productService');
 const owner = { email: 'owner@shop.in', name: 'Owner', password: 'owner-pass-1' };
 const staff = { email: 'staff@shop.in', name: 'Staff', password: 'staff-pass-1' };
 let codes;
@@ -40,6 +41,49 @@ test('owner setup requires the existing PIN and happens once', async () => {
   await assert.rejects(auth.createOwner({ ...owner, email: 'x@shop.in', currentPin: '4321' }));
   const stored = getDb().prepare('SELECT password_hash h FROM users').get().h;
   assert.match(stored, /^\$argon2id\$/);
+});
+
+test('product identifiers cannot be duplicated', async () => {
+  await auth.login(owner.email, owner.password);
+
+  const baseProduct = {
+    sku: 'TEST-100',
+    barcode: 'BAR-100',
+    shortCode: 'SHORT-100',
+    name: 'Test Product',
+    category: 'General',
+    unit: 'PCS',
+    gstRatePercent: 5,
+    taxInclusive: true,
+    hsnCode: '1905',
+    reorderLevel: 10,
+  };
+
+  products.saveProduct(baseProduct);
+
+  assert.throws(
+    () => products.saveProduct({ ...baseProduct, name: 'Another Product' }),
+    /SKU.*already assigned/i
+  );
+
+  assert.throws(
+    () => products.saveProduct({
+      ...baseProduct,
+      sku: 'TEST-101',
+      barcode: 'bar-100',
+    }),
+    /Barcode.*already assigned/i
+  );
+
+  assert.throws(
+    () => products.saveProduct({
+      ...baseProduct,
+      sku: 'TEST-102',
+      barcode: 'BAR-102',
+      shortCode: 'short-100',
+    }),
+    /Short code.*already assigned/i
+  );
 });
 
 test('employees cannot manage accounts or reach owner channels', async () => {
