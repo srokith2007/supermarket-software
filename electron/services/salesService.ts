@@ -281,10 +281,10 @@ function computeSalePreviewInternal(
     };
   });
 
-  // Round to nearest rupee (100 paise) for clean retail counter cash settlement.
-  const grandTotalPaise = Math.round(rawGrandTotalPaise / 100) * 100;
-  const roundOffPaise = grandTotalPaise - rawGrandTotalPaise;
-
+  // Preserve exact paise precision. Do not round the bill to whole rupees.
+  const grandTotalPaise = rawGrandTotalPaise;
+  const roundOffPaise = 0;
+  
   return {
     lines,
     subtotalPaise,
