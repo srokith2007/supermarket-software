@@ -2,7 +2,7 @@ import { ipcMain, dialog, app } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import { IPC } from '../src/shared/channels';
-import { wrapIpc } from './services/errors';
+import { AppError, wrapIpc } from './services/errors';
 import { isPinConfigured } from './services/security';
 import * as auth from './services/auth/authService';
 import { guard } from './services/auth/guard';
@@ -17,11 +17,19 @@ import {
   saveBarcodeDraftDetails,
   toggleProductActive,
   deleteProduct,
+  readProductImportBuffer,
+  previewProductImport,
+  commitProductImport,
 } from './services/productService';
 import { adjustStock } from './services/stockService';
 import { listSuppliers, saveSupplier } from './services/supplierService';
-import { createPurchase, getPurchaseById, listPurchases, updatePurchaseSupplierInvoiceNumber, } from './services/purchaseService';
-import { createSupplierReturn, listSupplierReturns } from './services/supplierReturnService';
+import { createPurchase, getPurchaseById, listPurchases, updatePurchaseSupplierInvoiceNumber, deletePurchase } from './services/purchaseService';
+import {
+  createSupplierReturn,
+  listSupplierReturnableItems,
+  listSupplierReturns,
+  deleteSupplierReturn,
+} from './services/supplierReturnService';
 import {
   cancelSale,
   createSale,
@@ -36,10 +44,12 @@ import {
   resumeHeldBill,
   deleteHeldBill,
 } from './services/heldBillsService';
-import { generateUpiQr, verifyUpiPayment } from './services/paymentService';
+import { generateUpiQr } from './services/paymentService';
 import { getDashboardSummary } from './services/dashboardService';
 import {
   createBackupSnapshot,
+  exportAutomaticBackupSnapshot,
+  getAutomaticBackupSnapshot,
   listBackupSnapshots,
   restoreBackupSnapshot,
   restoreBackupFile,
@@ -133,6 +143,34 @@ export function registerIpcHandlers(): void {
       return deleteProduct(id);
     })
   );
+  handle(IPC.PRODUCTS_IMPORT_PREVIEW, () =>
+    wrapIpc(async () => {
+      const result = await dialog.showOpenDialog({
+        title: 'Select Products CSV or XLSX File',
+        properties: ['openFile'],
+        filters: [
+          { name: 'CSV or Excel', extensions: ['csv', 'xlsx'] },
+        ],
+      });
+      if (result.canceled || result.filePaths.length !== 1) {
+        throw new Error('Import cancelled.');
+      }
+      const filePath = result.filePaths[0];
+      const extension = path.extname(filePath).toLowerCase();
+      if (extension !== '.csv' && extension !== '.xlsx') {
+        throw new AppError('VALIDATION_ERROR', 'Only CSV and XLSX files are supported.');
+      }
+      const buffer = readProductImportBuffer(filePath);
+      return previewProductImport(
+        buffer,
+        path.basename(filePath),
+        extension === '.csv' ? 'CSV' : 'XLSX'
+      );
+    })
+  );
+  handle(IPC.PRODUCTS_IMPORT_COMMIT, (_e, token: string) =>
+    wrapIpc(() => commitProductImport(token))
+  );
 
 
   handle(IPC.BATCHES_SAVE, (_e, input) =>
@@ -182,8 +220,15 @@ export function registerIpcHandlers(): void {
       })
   );
 
-  handle(IPC.PURCHASES_LIST, (_e, limit?: number, includeSupplierReturns = false) =>
+  handle(IPC.PURCHASES_LIST, (_e, limit?: number, includeSupplierReturns = false, returnableSupplierId?: number) =>
     wrapIpc(() => {
+      if (
+        typeof returnableSupplierId === 'number' &&
+        Number.isInteger(returnableSupplierId) &&
+        returnableSupplierId > 0
+      ) {
+        return listSupplierReturnableItems(returnableSupplierId);
+      }
       if (includeSupplierReturns === true) return listSupplierReturns(limit);
       return listPurchases(limit);
     })
@@ -205,6 +250,12 @@ export function registerIpcHandlers(): void {
     wrapIpc(() => {
       return createPurchase(input);
     })
+  );
+  handle(IPC.PURCHASES_DELETE, (_e, purchaseId: number) =>
+    wrapIpc(() => deletePurchase(purchaseId))
+  );
+  handle(IPC.SUPPLIER_RETURNS_DELETE, (_e, supplierReturnId: number) =>
+    wrapIpc(() => deleteSupplierReturn(supplierReturnId))
   );
 
   handle(IPC.SALES_PREVIEW, (_e, input) =>
@@ -268,12 +319,6 @@ handle(IPC.SALES_REPORT_LIST, (_e, filter) =>
       return generateUpiQr(amountPaise, note);
     })
   );
-  handle(IPC.PAYMENT_VERIFY_UPI, (_e, saleId: number, status: 'PAID' | 'FAILED', txnRef?: string | null) =>
-    wrapIpc(() => {
-      return verifyUpiPayment(saleId, status, txnRef);
-    })
-  );
-
   handle(IPC.DASHBOARD_SUMMARY, () =>
     wrapIpc(() => {
       return getDashboardSummary();
@@ -298,14 +343,13 @@ handle(IPC.SALES_REPORT_LIST, (_e, filter) =>
 
   handle(IPC.BACKUP_DOWNLOAD, () =>
     wrapIpc(async () => {
-
-      const backup = await createBackupSnapshot();
+      getAutomaticBackupSnapshot();
 
       const result = await dialog.showSaveDialog({
         title: 'Download Supermarket Database Backup',
         defaultPath: path.join(
           app.getPath('documents'),
-          'supermarket-pos-backup.sqlite'
+          'supermarket-pos-backup-export.sqlite'
         ),
         buttonLabel: 'Save Backup',
         filters: [{ name: 'SQLite Backup', extensions: ['sqlite'] }],
@@ -315,12 +359,12 @@ handle(IPC.SALES_REPORT_LIST, (_e, filter) =>
         return { cancelled: true };
       }
 
-      fs.copyFileSync(backup.fullPath, result.filePath);
+      const exported = exportAutomaticBackupSnapshot(result.filePath);
 
       return {
         cancelled: false,
         downloaded: true,
-        filePath: result.filePath,
+        filePath: exported.fullPath,
       };
     })
   );

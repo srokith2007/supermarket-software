@@ -1,5 +1,6 @@
 import { getDb } from '../db/connection';
 import { writeAuditLog } from './audit';
+import { AppError } from './errors';
 import { validateGstin, validateStateCode } from './validation';
 import type { ScaleConfig, StoreSettings } from '../../src/shared/types';
 
@@ -44,15 +45,13 @@ export function getStoreSettings(): StoreSettings {
   for (const r of rows) map[r.key] = r.value;
 
   return {
-    storeName: map.storeName || 'Annai Super Mart',
+    storeName: map.storeName || '',
     addressLine1: map.addressLine1 || '',
     addressLine2: map.addressLine2 || '',
-    cityStatePin: map.cityStatePin || 'Chennai, Tamil Nadu - 600001',
+    cityStatePin: map.cityStatePin || '',
     gstin: map.gstin || '',
-    stateCode: map.stateCode || '33',
+    stateCode: map.stateCode || '',
     phone: map.phone || '',
-    upiId: map.upiId || '',
-    upiPayeeName: map.upiPayeeName || map.storeName || 'Store',
     invoicePrefix: map.invoicePrefix || 'INV-',
     purchasePrefix: map.purchasePrefix || 'PUR-',
     lowStockThreshold: Number(map.lowStockThreshold || 10),
@@ -61,10 +60,48 @@ export function getStoreSettings(): StoreSettings {
   };
 }
 
+export function getStorePaymentSettings(): {
+  upiId: string;
+  upiPayeeName: string;
+  storeName: string;
+} {
+  const rows = getDb().prepare(`
+    SELECT key, value FROM settings
+    WHERE key IN ('upiId', 'upiPayeeName', 'storeName')
+  `).all() as Array<{ key: string; value: string }>;
+  const map: Record<string, string> = {};
+  for (const row of rows) map[row.key] = row.value;
+  const isDemoDestination =
+    (map.upiId || '').trim().toLowerCase() === 'annaisupermart@okicici';
+  return {
+    upiId: isDemoDestination ? '' : map.upiId || '',
+    upiPayeeName: isDemoDestination ? '' : map.upiPayeeName || map.storeName || '',
+    storeName: map.storeName || '',
+  };
+}
+
+export function isStoreConfigured(settings = getStoreSettings()): boolean {
+  return Boolean(
+    settings.storeName.trim() &&
+    settings.addressLine1.trim() &&
+    settings.cityStatePin.trim() &&
+    settings.stateCode.trim()
+  );
+}
+
+export function requireStoreConfigured(): void {
+  if (!isStoreConfigured()) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      'Configure the store name, address, city/state/PIN and state code in Settings before billing or printing receipts.'
+    );
+  }
+}
+
 // pinHash and pinEnabled are deliberately absent: only the PIN functions may change them.
 const EDITABLE_KEYS = [
   'storeName', 'addressLine1', 'addressLine2', 'cityStatePin', 'gstin', 'stateCode',
-  'phone', 'upiId', 'upiPayeeName', 'invoicePrefix', 'purchasePrefix', 'lowStockThreshold',
+  'phone', 'invoicePrefix', 'purchasePrefix', 'lowStockThreshold',
   'scaleConfig',
 ] as const;
 
@@ -98,9 +135,9 @@ export function updateStoreSettings(patch: Partial<StoreSettings>): StoreSetting
     if (patch.purchasePrefix) {
       db.prepare("UPDATE sequences SET prefix = ? WHERE doc_type = 'PURCHASE'").run(patch.purchasePrefix);
     }
+    writeAuditLog('SETTINGS_UPDATED', 'SETTINGS', null, { keys: Object.keys(patch) });
   });
   tx();
 
-  writeAuditLog('SETTINGS_UPDATED', 'SETTINGS', null, { keys: Object.keys(patch) });
   return getStoreSettings();
 }

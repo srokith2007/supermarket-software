@@ -3,7 +3,7 @@ import path from 'path';
 import { BrowserWindow } from 'electron';
 import { getDataDir } from '../db/connection';
 import { getSaleById } from './salesService';
-import { getStoreSettings } from './settingsService';
+import { getStoreSettings, requireStoreConfigured } from './settingsService';
 import { formatInrFromPaise } from './money';
 import type { PrintReceiptResult, SaleRecord, StoreSettings } from '../../src/shared/types';
 
@@ -25,6 +25,44 @@ function formatReceiptDateTime(isoDate: string): string {
     hour12: true,
   });
 }
+
+export function getReceiptPdfPageSize(contentHeightPx: number): {
+  width: number;
+  height: number;
+} {
+  if (!Number.isFinite(contentHeightPx) || contentHeightPx <= 0) {
+    throw new Error('Receipt content height is invalid.');
+  }
+  return {
+    width: 80000,
+    height: Math.max(80000, Math.ceil(contentHeightPx * 25400 / 96) + 4000),
+  };
+}
+
+export function getSafeReceiptPdfPath(
+  receiptsDir: string,
+  invoiceNumber: string,
+  saleId: number
+): string {
+  let filename = invoiceNumber.replace(/[^a-z0-9_-]+/gi, '_').replace(/^_+|_+$/g, '');
+  filename = filename.slice(0, 120);
+  if (!filename || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(filename)) {
+    filename = `receipt_${saleId}`;
+  }
+
+  const resolvedDir = path.resolve(receiptsDir);
+  const resolvedPath = path.resolve(resolvedDir, `${filename}.pdf`);
+  const relativePath = path.relative(resolvedDir, resolvedPath);
+  if (
+    !relativePath ||
+    relativePath.startsWith('..') ||
+    path.isAbsolute(relativePath)
+  ) {
+    throw new Error('Receipt filename resolves outside the receipts directory.');
+  }
+  return resolvedPath;
+}
+
 export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings): string {
   const rowsHtml = sale.lines
     .map(
@@ -128,6 +166,8 @@ export function build80mmReceiptHtml(sale: SaleRecord, settings: StoreSettings):
 
 .item-row td:first-child {
   font-weight: 700;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
   </style>
 </head>
@@ -173,6 +213,7 @@ export async function printReceipt80mm(
   saleId: number,
   savePdf = false
 ): Promise<PrintReceiptResult> {
+  requireStoreConfigured();
   const sale = getSaleById(saleId);
   const settings = getStoreSettings();
   const htmlPreview = build80mmReceiptHtml(sale, settings);
@@ -192,10 +233,16 @@ export async function printReceipt80mm(
     if (savePdf) {
       const receiptsDir = path.join(getDataDir(), 'receipts');
       fs.mkdirSync(receiptsDir, { recursive: true });
-      pdfPath = path.join(receiptsDir, `${sale.invoiceNumber}.pdf`);
+      pdfPath = getSafeReceiptPdfPath(receiptsDir, sale.invoiceNumber, sale.id);
+      const measuredContentHeight: unknown = await worker.webContents.executeJavaScript(
+        'Math.max(document.documentElement.scrollHeight, document.body.scrollHeight)'
+      );
+      if (typeof measuredContentHeight !== 'number') {
+        throw new Error('Unable to measure receipt content for PDF output.');
+      }
       const pdfData = await worker.webContents.printToPDF({
         printBackground: true,
-        pageSize: { width: 80000, height: 220000 },
+        pageSize: getReceiptPdfPageSize(measuredContentHeight),
         margins: { top: 0, bottom: 0, left: 0, right: 0 },
       });
       fs.writeFileSync(pdfPath, pdfData);

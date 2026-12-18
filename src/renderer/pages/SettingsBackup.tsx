@@ -44,7 +44,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [exportingLogs, setExportingLogs] = useState(false);
+  const [creatingBackup, setCreatingBackup] = useState(false);
 
   const [scalePorts, setScalePorts] = useState<ScalePortInfo[]>([]);
   const [scaleConfig, setScaleConfig] = useState<ScaleConfig>(
@@ -193,6 +193,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
   const handleCreateBackup = async () => {
     setError(null);
     setStatus(null);
+    setCreatingBackup(true);
 
     try {
       const info = unwrap(await api.backup.create());
@@ -200,12 +201,19 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
       await loadBackups();
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setCreatingBackup(false);
     }
   };
 
   const handleDownloadBackup = async () => {
     setError(null);
     setStatus(null);
+
+    if (backups.length === 0) {
+      setError('No automatic backup snapshot exists. Create a backup before downloading.');
+      return;
+    }
 
     try {
       const result = unwrap(await api.backup.download());
@@ -248,6 +256,11 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
   };
 
   const handleRestore = async (fileName: string) => {
+    const confirmed = window.confirm(
+      'Restoring this backup will replace the current supermarket database. Continue?'
+    );
+    if (!confirmed) return;
+
     setError(null);
     setStatus(null);
 
@@ -262,28 +275,6 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
       await loadBackups();
     } catch (e) {
       setError((e as Error).message);
-    }
-  };
-
-  const handleExportLogs = async () => {
-    setError(null);
-    setStatus(null);
-    setExportingLogs(true);
-
-    try {
-      const result = unwrap(await api.logs.export());
-
-      if (result.cancelled) return;
-
-      if (result.exported && result.outputDirectory) {
-        setStatus(`Diagnostic logs exported to: ${result.outputDirectory}`);
-      } else {
-        setStatus('Diagnostic log export completed.');
-      }
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setExportingLogs(false);
     }
   };
 
@@ -385,26 +376,6 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
               onChange={(e) =>
                 setForm({ ...form, lowStockThreshold: Number(e.target.value) })
               }
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block font-medium mb-1">UPI ID (VPA)</label>
-            <input
-              value={form.upiId}
-              onChange={(e) => setForm({ ...form, upiId: e.target.value })}
-              placeholder="shopname@okicici"
-              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
-            />
-          </div>
-          <div>
-            <label className="block font-medium mb-1">UPI Payee Name</label>
-            <input
-              value={form.upiPayeeName}
-              onChange={(e) => setForm({ ...form, upiPayeeName: e.target.value })}
               className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300"
             />
           </div>
@@ -624,14 +595,15 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
             <Database className="w-4 h-4 text-emerald-700" />
-            SQLite Backup Snapshots
+            SQLite Backup
           </div>
 
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={handleDownloadBackup}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold"
+              disabled={backups.length === 0}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold disabled:opacity-50"
             >
               <FileDown className="w-3.5 h-3.5 inline mr-1" />
               Download Backup
@@ -647,21 +619,28 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
             <button
               type="button"
               onClick={handleCreateBackup}
-              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold"
+              disabled={creatingBackup}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold disabled:opacity-50"
             >
-              Create Snapshot Now
+              {creatingBackup ? 'Creating Backup...' : 'Create Backup'}
             </button>
           </div>
         </div>
 
-        <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+        <p className="text-slate-500">
+          Only one automatic snapshot is kept. Creating a backup replaces the previous snapshot after the new database has been validated.
+        </p>
+        <p className="text-slate-500">
+          The automatic snapshot is stored on this device and is not encrypted. Download it regularly and keep a copy on a separate, secure device or drive for recovery if this computer is lost or damaged.
+        </p>
+        <div className="divide-y divide-slate-100">
           {backups.length === 0 ? (
-            <p className="text-slate-500 py-3">No backup snapshots created yet.</p>
+            <p className="text-slate-500 py-3">No automatic backup snapshot exists yet.</p>
           ) : (
             backups.map((b) => (
               <div key={b.fileName} className="py-2 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-mono font-semibold truncate">{b.fileName}</div>
+                  <div className="font-semibold">Automatic snapshot: <span className="font-mono">{b.fileName}</span></div>
                   <div className="text-[10px] text-slate-400">
                     {(b.sizeBytes / 1024).toFixed(1)} KB • {b.createdAt.slice(0, 19).replace('T', ' ')}
                   </div>
@@ -672,7 +651,7 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-100 font-medium shrink-0"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  Restore
+                  Restore Backup
                 </button>
               </div>
             ))
@@ -680,29 +659,6 @@ export const SettingsBackup: React.FC<SettingsBackupProps> = ({
         </div>
       </section>
 
-      {/* Diagnostic Logs */}
-      <section className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm space-y-3 text-xs">
-        <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
-          <FileDown className="w-4 h-4 text-emerald-700" />
-          Diagnostic Logs
-        </div>
-        <p className="text-slate-500 leading-relaxed">
-          Export application diagnostic logs when reporting bugs or troubleshooting
-          problems. Logs are stored locally and do not include raw PIN values or
-          payment details.
-        </p>
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={handleExportLogs}
-            disabled={exportingLogs}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white font-semibold"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            {exportingLogs ? 'Exporting...' : 'Export Diagnostic Logs'}
-          </button>
-        </div>
-      </section>
     </div>
   );
 };

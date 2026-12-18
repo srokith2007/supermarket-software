@@ -25,15 +25,34 @@ export function Employees() {
     }
   };
 
+  const handleDelete = async (employee: AuthUser) => {
+    if (!window.confirm(
+      `Delete ${employee.name}? They will lose login access. Historical activity will be preserved.`
+    )) {
+      return;
+    }
+
+    await run(async () => {
+      unwrap(await api.employees.update(employee.id, { deleted: true }));
+    }, `${employee.name} deleted. Historical activity was preserved.`);
+  };
+
   return (
     <div className="p-4 space-y-4 max-w-3xl">
       <h1 className="text-lg font-bold">Employees</h1>
       <form className="flex flex-wrap gap-2" onSubmit={(e) => {
         e.preventDefault();
+        if (form.password.length < 8 || form.password.length > 128) {
+          setMessage('Password must be 8 to 128 characters.');
+          return;
+        }
         void run(async () => { unwrap(await api.employees.create(form)); setForm(EMPTY); }, 'Employee created.');
       }}>
         {(['name', 'email', 'password'] as const).map((key) => (
-          <input key={key} className={input} required placeholder={key}
+          <input key={key} className={input} required
+            placeholder={key === 'password' ? 'Password (8 to 128 characters)' : key}
+            minLength={key === 'password' ? 8 : undefined}
+            maxLength={key === 'password' ? 128 : undefined}
             type={key === 'name' ? 'text' : key} value={form[key]}
             onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
         ))}
@@ -43,18 +62,26 @@ export function Employees() {
       {list.map((u) => (
         <div key={u.id} className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-xl p-3">
           <div className="flex-1 min-w-[180px] text-sm">
-            <b>{u.name}</b> {!u.isActive && <span className="text-red-600">(inactive)</span>}
+            <b>{u.name}</b>
             <div className="text-xs text-slate-500">{u.email}</div>
           </div>
-          <input className={input} type="password" placeholder="New password" value={passwords[u.id] ?? ''}
+          <input className={input} type="password" placeholder="New password (8 to 128 characters)"
+            minLength={8} maxLength={128} value={passwords[u.id] ?? ''}
             onChange={(e) => setPasswords({ ...passwords, [u.id]: e.target.value })} />
-          <button className={button} onClick={() => run(async () => {
+          <button className={button} onClick={() => {
+            const password = passwords[u.id] ?? '';
+            if (password.length < 8 || password.length > 128) {
+              setMessage('Password must be 8 to 128 characters.');
+              return;
+            }
+            void run(async () => {
             unwrap(await api.employees.update(u.id, { password: passwords[u.id] ?? '' }));
             setPasswords({ ...passwords, [u.id]: '' });
-          }, 'Password changed.')}>Change</button>
-          <button className={button} onClick={() => run(async () => {
-            unwrap(await api.employees.update(u.id, { isActive: !u.isActive }));
-          }, 'Updated.')}>{u.isActive ? 'Deactivate' : 'Activate'}</button>
+            }, 'Password changed.');
+          }}>Change</button>
+          <button type="button" className={button} onClick={() => void handleDelete(u)}>
+            Delete
+          </button>
         </div>
       ))}
     </div>

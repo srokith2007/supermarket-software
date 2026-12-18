@@ -31,8 +31,6 @@ export interface StoreSettings {
   gstin: string;
   stateCode: string;
   phone: string;
-  upiId: string;
-  upiPayeeName: string;
   invoicePrefix: string;
   purchasePrefix: string;
   lowStockThreshold: number;
@@ -183,6 +181,7 @@ export interface PurchaseRecord {
   totalPaise: number;
   notes: string | null;
   createdAt: string;
+  isReversed: boolean;
   lines?: PurchaseLineRecord[];
 }
 
@@ -190,15 +189,37 @@ export interface SupplierReturnLineInput {
   productId: number;
   batchId: number;
   returnedQty: number;
+  purchaseItemId?: number;
 }
 
-export interface SupplierReturnLineRecord extends SupplierReturnLineInput {
+export interface SupplierReturnLineRecord extends Omit<SupplierReturnLineInput, 'purchaseItemId'> {
   id: number;
+  purchaseItemId: number | null;
   productName: string;
   batchCode: string;
   supplierBatchNumber: string | null;
   unitCostPaise: number;
   lineTotalPaise: number;
+}
+
+export interface SupplierReturnableItem {
+  purchaseItemId: number;
+  supplierId: number;
+  productId: number;
+  productName: string;
+  sku: string;
+  unit: string;
+  batchId: number;
+  batchCode: string;
+  supplierBatchNumber: string | null;
+  purchaseNumbers: string;
+  purchaseDates: string;
+  purchasedQty: number;
+  previouslyReturnedQty: number;
+  unattributedReturnedQty?: number;
+  remainingQty: number;
+  availableQty: number;
+  purchaseRatePaise: number;
 }
 
 export interface SupplierReturnRecord {
@@ -210,6 +231,7 @@ export interface SupplierReturnRecord {
   notes: string | null;
   totalPaise: number;
   createdAt: string;
+  isReversed: boolean;
   lines: SupplierReturnLineRecord[];
 }
 
@@ -336,6 +358,10 @@ export interface DashboardSummary {
   cancelledBillsCount: number;
   cashCollectedPaise: number;
   digitalCollectedPaise: number;
+  upiCollectedPaise: number;
+  creditCardCollectedPaise: number;
+  debitCardCollectedPaise: number;
+  otherDigitalCollectedPaise: number;
   lowStockProducts: Array<{
     productId: number;
     sku: string;
@@ -434,6 +460,29 @@ export interface ProductBarcodeDraft {
 }
 
 
+export interface ProductImportPreviewRow {
+  rowNumber: number;
+  product: ProductInput | null;
+  errors: string[];
+  valid: boolean;
+}
+
+export interface ProductImportPreview {
+  token: string;
+  fileName: string;
+  format: 'CSV' | 'XLSX';
+  totalRows: number;
+  validRows: number;
+  rejectedRows: number;
+  rows: ProductImportPreviewRow[];
+}
+
+export interface ProductImportResult {
+  imported: number;
+  rejected: number;
+  errors: Array<{ rowNumber: number; message: string }>;
+}
+
 export interface AppApi {
   auth: {
     status: () => Promise<ApiResult<AuthStatus>>;
@@ -447,7 +496,10 @@ export interface AppApi {
   employees: {
     list: () => Promise<ApiResult<AuthUser[]>>;
     create: (input: { email: string; name: string; password: string }) => Promise<ApiResult<{ id: number }>>;
-    update: (id: number, patch: { password?: string; isActive?: boolean }) => Promise<ApiResult<void>>;
+    update: (
+      id: number,
+      patch: { password?: string; isActive?: boolean; deleted?: boolean }
+    ) => Promise<ApiResult<void>>;
   };
 
   settings: {
@@ -470,6 +522,8 @@ export interface AppApi {
     ) => Promise<ApiResult<ProductBarcodeDraft>>;
     toggleActive: (id: number, isActive: boolean) => Promise<ApiResult<{ updated: boolean }>>;
     delete: (id: number) => Promise<ApiResult<{ deleted: boolean; archived: boolean }>>;
+    importPreview: () => Promise<ApiResult<ProductImportPreview>>;
+    importCommit: (token: string) => Promise<ApiResult<ProductImportResult>>;
   };
 
  batches: {
@@ -521,6 +575,7 @@ export interface AppApi {
       purchaseId: number,
       invoiceNumber: string | null
     ) => Promise<ApiResult<PurchaseRecord>>;
+    delete: (purchaseId: number) => Promise<ApiResult<{ reversed: boolean }>>;
   };
 
   supplierReturns: {
@@ -528,9 +583,11 @@ export interface AppApi {
       supplierId: number;
       supplierCreditNoteNumber?: string | null;
       notes?: string | null;
-      lines: SupplierReturnLineInput[];
+      lines: Array<SupplierReturnLineInput & { purchaseItemId: number }>;
     }) => Promise<ApiResult<SupplierReturnRecord>>;
     list: (limit?: number) => Promise<ApiResult<SupplierReturnRecord[]>>;
+    listEligible: (supplierId: number) => Promise<ApiResult<SupplierReturnableItem[]>>;
+    delete: (supplierReturnId: number) => Promise<ApiResult<{ reversed: boolean }>>;
   };
 
   sales: {
@@ -555,7 +612,6 @@ export interface AppApi {
 
   payment: {
     generateUpiQr: (amountPaise: number, note: string) => Promise<ApiResult<{ uri: string; dataUrl: string }>>;
-    verifyUpi: (saleId: number, status: 'PAID' | 'FAILED', txnRef?: string | null) => Promise<ApiResult<SaleRecord>>;
   };
 
   dashboard: {

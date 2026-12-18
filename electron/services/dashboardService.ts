@@ -23,12 +23,49 @@ export function getDashboardSummary(): DashboardSummary {
         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN grand_total_paise ELSE 0 END), 0) AS total_sales,
         COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completed_cnt,
         COALESCE(SUM(CASE WHEN status = 'CANCELLED' THEN 1 ELSE 0 END), 0) AS cancelled_cnt,
-        COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND payment_mode = 'CASH' THEN grand_total_paise ELSE 0 END), 0) AS cash_paid,
-        COALESCE(SUM(CASE WHEN status = 'COMPLETED' AND payment_mode IN ('DIGITAL', 'UPI') AND upi_status = 'PAID' THEN upi_amount_paise ELSE 0 END), 0) AS digital_paid
+        COALESCE(SUM(CASE
+          WHEN status = 'COMPLETED' AND payment_mode = 'CASH' THEN grand_total_paise
+          WHEN status = 'COMPLETED' AND payment_mode = 'SPLIT' THEN cash_amount_paise
+          ELSE 0
+        END), 0) AS cash_paid,
+        COALESCE(SUM(CASE
+          WHEN status = 'COMPLETED' AND (
+            payment_mode = 'UPI' OR digital_payment_method = 'UPI'
+          ) THEN CASE
+            WHEN payment_mode = 'SPLIT' THEN upi_amount_paise
+            WHEN upi_amount_paise > 0 THEN upi_amount_paise
+            ELSE grand_total_paise
+          END
+          ELSE 0
+        END), 0) AS upi_paid,
+        COALESCE(SUM(CASE
+          WHEN status = 'COMPLETED' AND digital_payment_method = 'CREDIT_CARD'
+            THEN upi_amount_paise ELSE 0
+        END), 0) AS credit_card_paid,
+        COALESCE(SUM(CASE
+          WHEN status = 'COMPLETED' AND digital_payment_method = 'DEBIT_CARD'
+            THEN upi_amount_paise ELSE 0
+        END), 0) AS debit_card_paid,
+        COALESCE(SUM(CASE
+          WHEN status = 'COMPLETED'
+            AND payment_mode IN ('DIGITAL', 'SPLIT')
+            AND digital_payment_method IS NULL
+          THEN CASE
+            WHEN payment_mode = 'SPLIT' THEN upi_amount_paise
+            WHEN upi_amount_paise > 0 THEN upi_amount_paise
+            ELSE grand_total_paise
+          END
+          ELSE 0
+        END), 0) AS other_digital_paid
       FROM sales
       WHERE date(created_at, 'localtime') = ?
     `)
     .get(today) as Record<string, unknown>;
+
+  const upiCollectedPaise = Number(salesAgg.upi_paid || 0);
+  const creditCardCollectedPaise = Number(salesAgg.credit_card_paid || 0);
+  const debitCardCollectedPaise = Number(salesAgg.debit_card_paid || 0);
+  const otherDigitalCollectedPaise = Number(salesAgg.other_digital_paid || 0);
 
   const lowStockRows = db
     .prepare(`
@@ -86,7 +123,15 @@ export function getDashboardSummary(): DashboardSummary {
     todayBillsCount: Number(salesAgg.completed_cnt || 0),
     cancelledBillsCount: Number(salesAgg.cancelled_cnt || 0),
     cashCollectedPaise: Number(salesAgg.cash_paid || 0),
-    digitalCollectedPaise: Number(salesAgg.digital_paid || 0),
+    digitalCollectedPaise:
+      upiCollectedPaise +
+      creditCardCollectedPaise +
+      debitCardCollectedPaise +
+      otherDigitalCollectedPaise,
+    upiCollectedPaise,
+    creditCardCollectedPaise,
+    debitCardCollectedPaise,
+    otherDigitalCollectedPaise,
     lowStockProducts: lowStockRows.map((r) => ({
       productId: Number(r.product_id),
       sku: String(r.sku),

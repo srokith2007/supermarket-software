@@ -14,8 +14,6 @@ const settings: StoreSettings = {
   gstin: '',
   stateCode: '33',
   phone: '',
-  upiId: '',
-  upiPayeeName: '',
   invoicePrefix: 'INV',
   purchasePrefix: 'PUR',
   lowStockThreshold: 5,
@@ -97,5 +95,92 @@ describe('RS232 settings UI', () => {
       })
     );
     expect(onSettingsUpdated).toHaveBeenCalledWith(savedSettings);
+  });
+});
+
+describe('store configuration and backups UI', () => {
+  it('removes UPI configuration and Diagnostic Logs while preserving scale settings', async () => {
+    render(
+      <SettingsBackup
+        settings={settings}
+        onSettingsUpdated={vi.fn()}
+        onLockNow={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByLabelText(/UPI ID \(VPA\)/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/UPI Payee Name/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Diagnostic Logs')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Export Diagnostic Logs/ })).not.toBeInTheDocument();
+    expect(screen.getByText('Weighing Scale (RS232)')).toBeInTheDocument();
+  });
+
+  it('shows one automatic snapshot, exports it without creating another, and confirms restores', async () => {
+    const user = userEvent.setup();
+    const backup = {
+      fileName: 'supermarket-pos-backup-latest.sqlite',
+      fullPath: 'C:/temp/supermarket-pos-backup-latest.sqlite',
+      sizeBytes: 1024,
+      createdAt: '2026-12-16T10:00:00.000Z',
+    };
+    vi.mocked(mockApi.backup.list).mockResolvedValue({ ok: true, data: [backup] });
+    vi.mocked(mockApi.backup.download).mockResolvedValue({
+      ok: true,
+      data: { cancelled: false, downloaded: true, filePath: 'C:/Downloads/shop.sqlite' },
+    });
+    vi.mocked(mockApi.backup.restore).mockResolvedValue({
+      ok: true,
+      data: { restored: true, safetyBackup: 'pre-restore-safety-latest.sqlite' },
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(
+      <SettingsBackup
+        settings={settings}
+        onSettingsUpdated={vi.fn()}
+        onLockNow={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText(/Only one automatic snapshot is kept/)).toBeInTheDocument();
+    expect(await screen.findByText(/supermarket-pos-backup-latest\.sqlite/)).toBeInTheDocument();
+    expect(screen.queryAllByRole('button', { name: 'Restore Backup' })).toHaveLength(1);
+    await user.click(screen.getByRole('button', { name: 'Download Backup' }));
+    await waitFor(() => expect(mockApi.backup.download).toHaveBeenCalledOnce());
+    expect(mockApi.backup.create).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Restore Backup' }));
+    expect(confirm).toHaveBeenCalled();
+    expect(mockApi.backup.restore).not.toHaveBeenCalled();
+
+    confirm.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: 'Restore Backup' }));
+    await waitFor(() => expect(mockApi.backup.restore).toHaveBeenCalledWith(
+      backup.fileName
+    ));
+
+    vi.mocked(mockApi.backup.restoreFromFile).mockResolvedValue({
+      ok: true,
+      data: {
+        restored: true,
+        safetyBackup: 'pre-restore-safety-latest.sqlite',
+      },
+    });
+    await user.click(screen.getByRole('button', { name: 'Restore from File' }));
+    await waitFor(() => expect(mockApi.backup.restoreFromFile).toHaveBeenCalledOnce());
+  });
+
+  it('prevents downloading or restoring when no automatic snapshot exists', async () => {
+    vi.mocked(mockApi.backup.list).mockResolvedValue({ ok: true, data: [] });
+    render(
+      <SettingsBackup
+        settings={settings}
+        onSettingsUpdated={vi.fn()}
+        onLockNow={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('No automatic backup snapshot exists yet.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download Backup' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Restore Backup' })).not.toBeInTheDocument();
   });
 });

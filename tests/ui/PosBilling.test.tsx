@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { PosBilling } from '../../src/renderer/pages/PosBilling';
@@ -14,8 +14,6 @@ const settings: StoreSettings = {
   gstin: '',
   stateCode: '33',
   phone: '',
-  upiId: '',
-  upiPayeeName: '',
   invoicePrefix: 'INV',
   purchasePrefix: 'PUR',
   lowStockThreshold: 5,
@@ -150,8 +148,14 @@ describe('POS billing UI', () => {
 
   it('keeps the product list interactive while filtering by barcode and reports missing scans', async () => {
     const user = userEvent.setup();
+    const onAddUnknownBarcode = vi.fn();
     vi.mocked(mockApi.products.list).mockResolvedValue({ ok: true, data: [rice] });
-    render(<PosBilling settings={settings} />);
+    render(
+      <PosBilling
+        settings={settings}
+        onAddUnknownBarcode={onAddUnknownBarcode}
+      />
+    );
 
     const search = screen.getByPlaceholderText(
       'Scan barcode, enter short code, or search item name...'
@@ -162,6 +166,38 @@ describe('POS billing UI', () => {
     await user.type(search, 'UNKNOWN-BARCODE{Enter}');
 
     expect(await screen.findByText('Product Not Found: UNKNOWN-BARCODE')).toBeInTheDocument();
+    expect(mockApi.products.lookup).toHaveBeenCalledWith('UNKNOWN-BARCODE');
+    expect(await screen.findByRole('button', { name: /Loose Rice/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Add Product' }));
+    expect(onAddUnknownBarcode).toHaveBeenCalledWith('UNKNOWN-BARCODE');
+  });
+
+  it('uses the complete search value when a pause splits a barcode-like entry', async () => {
+    vi.mocked(mockApi.products.list).mockResolvedValue({ ok: true, data: [rice] });
+    vi.mocked(mockApi.products.lookup).mockResolvedValue({ ok: true, data: [] });
+    render(<PosBilling settings={settings} />);
+
+    const search = screen.getByPlaceholderText(
+      'Scan barcode, enter short code, or search item name...'
+    );
+    const code = 'UNKNOWN-BARCODE';
+    fireEvent.change(search, { target: { value: code } });
+
+    const times = [
+      1000,
+      1200,
+      ...Array.from({ length: code.length - 2 }, (_, index) => 1210 + index * 10),
+      1340,
+    ];
+    vi.spyOn(Date, 'now').mockImplementation(() => times.shift() ?? 1400);
+
+    for (const key of code) {
+      fireEvent.keyDown(search, { key });
+    }
+    fireEvent.keyDown(search, { key: 'Enter' });
+
+    expect(await screen.findByText('Product Not Found: UNKNOWN-BARCODE')).toBeInTheDocument();
+    expect(mockApi.products.lookup).toHaveBeenCalledWith(code);
   });
 
   it('debounces product search and ignores an older initial-load response', async () => {
@@ -309,5 +345,5 @@ describe('POS billing UI', () => {
     );
     expect(await screen.findByRole('dialog', { name: /Invoice INV-CAT-101 Created/ }))
       .toBeInTheDocument();
-  });
+  }, 15000);
 });

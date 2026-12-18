@@ -4,8 +4,10 @@ import { writeAuditLog } from './audit';
 import { AppError } from './errors';
 import {
   requireNonNegativePaise,
+  requireNonNegativeQty,
   requirePositiveId,
   requireNonEmptyString,
+  requireStockDeltaQty,
   validateStockReason,
 } from './validation';
 import type { ProductBatch, StockAdjustmentInput, StockReason } from '../../src/shared/types';
@@ -129,13 +131,7 @@ export function createBatchWithOpeningStock(input: {
   const mrpPaise = requireNonNegativePaise(input.mrpPaise, 'MRP');
   const purchaseRatePaise = requireNonNegativePaise(input.purchaseRatePaise, 'Purchase rate');
   const sellingPricePaise = requireNonNegativePaise(input.sellingPricePaise, 'Selling price');
-  const openingQty = Number(input.openingQty);
-
-  if (!Number.isFinite(openingQty) || openingQty < 0) {
-    throw new AppError('VALIDATION_ERROR', 'Opening stock must be zero or greater.');
-  }
-
- 
+  const openingQty = requireNonNegativeQty(input.openingQty, 'Opening stock');
 
   const db = getDb();
   let createdBatch!: ProductBatch;
@@ -208,13 +204,28 @@ export function applyStockDeltaInTx(
   if (batch.productId !== params.productId) {
     throw new AppError('VALIDATION_ERROR', 'Batch does not belong to selected product.');
   }
-  const nextQty = Math.round((batch.stockQty + params.deltaQty) * 1000) / 1000;
-  if (nextQty < 0 && !params.allowNegative) {
+  const deltaQty = requireStockDeltaQty(params.deltaQty);
+  const currentMilliUnits = Math.round(batch.stockQty * 1000);
+  if (
+    !Number.isSafeInteger(currentMilliUnits) ||
+    Math.abs(batch.stockQty * 1000 - currentMilliUnits) > 0.000001
+  ) {
     throw new AppError(
-      'INSUFFICIENT_STOCK',
-      `Insufficient stock in batch ${batch.batchCode}. Available: ${batch.stockQty}, requested delta: ${params.deltaQty}.`
+      'INVALID_STOCK',
+      `Batch ${batch.batchCode} has a stock quantity outside the supported precision.`
     );
   }
+  const nextMilliUnits = currentMilliUnits + Math.round(deltaQty * 1000);
+  if (!Number.isSafeInteger(nextMilliUnits)) {
+    throw new AppError('VALIDATION_ERROR', 'Stock quantity is outside the supported range.');
+  }
+  if (nextMilliUnits < 0 && !params.allowNegative) {
+    throw new AppError(
+      'INSUFFICIENT_STOCK',
+      `Insufficient stock in batch ${batch.batchCode}. Available: ${batch.stockQty}, requested delta: ${deltaQty}.`
+    );
+  }
+  const nextQty = nextMilliUnits / 1000;
 
   db.prepare('UPDATE product_batches SET stock_qty = ? WHERE id = ?').run(nextQty, batch.id);
   db.prepare(`
@@ -223,7 +234,7 @@ export function applyStockDeltaInTx(
   `).run(
     params.productId,
     params.batchId,
-    params.deltaQty,
+    deltaQty,
     params.reason,
     params.refType || null,
     params.refId ?? null,
@@ -238,10 +249,7 @@ export function adjustStock(input: StockAdjustmentInput): { batch: ProductBatch;
   const productId = requirePositiveId(input.productId, 'productId');
   const batchId = requirePositiveId(input.batchId, 'batchId');
   const reason = validateStockReason(input.reason);
-  const deltaQty = Number(input.deltaQty);
-  if (!Number.isFinite(deltaQty) || deltaQty === 0) {
-    throw new AppError('VALIDATION_ERROR', 'Adjustment delta quantity must be non-zero.');
-  }
+  const deltaQty = requireStockDeltaQty(input.deltaQty, 'Adjustment quantity');
 
   const db = getDb();
   let updatedBatch!: ProductBatch;
@@ -254,6 +262,7 @@ export function adjustStock(input: StockAdjustmentInput): { batch: ProductBatch;
       refType: 'MANUAL_ADJUSTMENT',
       notes: input.notes?.trim() || null,
     });
+    writeAuditLog('STOCK_ADJUSTED', 'BATCH', batchId, { productId, deltaQty, reason });
   });
   tx();
 
@@ -261,6 +270,5 @@ export function adjustStock(input: StockAdjustmentInput): { batch: ProductBatch;
     .prepare('SELECT COALESCE(SUM(stock_qty), 0) AS total FROM product_batches WHERE product_id = ?')
     .get(productId) as { total: number };
 
-  writeAuditLog('STOCK_ADJUSTED', 'BATCH', batchId, { productId, deltaQty, reason });
   return { batch: updatedBatch, totalStock: Number(sumRow.total) };
 }

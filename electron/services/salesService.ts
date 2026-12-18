@@ -4,7 +4,7 @@ import { getDb } from '../db/connection';
 import { writeAuditLog } from './audit';
 import { AppError } from './errors';
 import { consumeNextDocumentNumber } from './sequences';
-import { getStoreSettings } from './settingsService';
+import { getStoreSettings, requireStoreConfigured } from './settingsService';
 import { applyStockDeltaInTx, getBatchById } from './batchService';
 import {
   allocateBillDiscountProportionally,
@@ -305,10 +305,12 @@ export function previewSale(input: {
   billDiscountPaise?: number;
   customerStateCode?: string;
 }): SalePreview {
+  requireStoreConfigured();
   return computeSalePreviewInternal(getDb(), input);
 }
 
 export function createSale(input: CreateSaleInput): SaleRecord {
+  requireStoreConfigured();
   if (!Array.isArray(input.items) || input.items.length === 0) {
     throw new AppError(
       'VALIDATION_ERROR',
@@ -348,6 +350,12 @@ export function createSale(input: CreateSaleInput): SaleRecord {
     let digitalPaymentMethod: DigitalPaymentMethod | null = null;
 
     if (input.paymentMode === 'CASH') {
+      if (digitalPaise !== 0 || input.digitalPaymentMethod) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Cash payments cannot include a digital amount or digital payment method.'
+        );
+      }
       // Exact cash payment can be recorded without entering the tender manually.
       if (cashPaise === 0) {
         cashPaise = preview.grandTotalPaise;
@@ -358,6 +366,12 @@ export function createSale(input: CreateSaleInput): SaleRecord {
         );
       }
     } else if (input.paymentMode === 'DIGITAL') {
+      if (cashPaise !== 0) {
+        throw new AppError(
+          'PAYMENT_MISMATCH',
+          'Digital payments cannot include a cash amount.'
+        );
+      }
       if (!input.digitalConfirmed) {
         throw new AppError(
           'PAYMENT_MISMATCH',
@@ -416,39 +430,6 @@ export function createSale(input: CreateSaleInput): SaleRecord {
       }
 
       digitalPaymentMethod = input.digitalPaymentMethod;
-        } else if (input.paymentMode === 'SPLIT') {
-      if (cashPaise <= 0 || digitalPaise <= 0) {
-        throw new AppError(
-          'PAYMENT_MISMATCH',
-          'Split payment must contain both a cash amount and a digital amount.'
-        );
-      }
-
-      if (cashPaise + digitalPaise !== preview.grandTotalPaise) {
-        throw new AppError(
-          'PAYMENT_MISMATCH',
-          'Cash and digital amounts together must exactly equal the bill total.'
-        );
-      }
-
-      if (!input.digitalConfirmed) {
-        throw new AppError(
-          'PAYMENT_MISMATCH',
-          'Confirm that the digital payment was received before completing the bill.'
-        );
-      }
-
-      if (
-        !input.digitalPaymentMethod ||
-        !validDigitalMethods.includes(input.digitalPaymentMethod)
-      ) {
-        throw new AppError(
-          'VALIDATION_ERROR',
-          'Select UPI, Credit Card, or Debit Card as the digital payment method.'
-        );
-      }
-
-      digitalPaymentMethod = input.digitalPaymentMethod;
     } else {
       throw new AppError(
         'PAYMENT_MISMATCH',
@@ -462,10 +443,7 @@ export function createSale(input: CreateSaleInput): SaleRecord {
       settings.invoicePrefix
     );
 
-    // UPI status is only used for UPI transactions.
-    // Card transactions are confirmed at the counter and do not use UPI status.
-    const upiStatus: UpiStatus =
-      digitalPaymentMethod === 'UPI' ? 'PAID' : 'NONE';
+    const upiStatus: UpiStatus = 'NONE';
 
     const saleRes = db
       .prepare(`
@@ -576,20 +554,19 @@ export function createSale(input: CreateSaleInput): SaleRecord {
         notes: `Invoice ${invoiceNumber}`,
       });
     }
+
+    writeAuditLog('SALE_CREATED', 'SALE', saleId, {
+      paymentMode: input.paymentMode,
+      cashAmountPaise: cashPaise,
+      digitalAmountPaise: digitalPaise,
+      digitalPaymentMethod:
+        input.paymentMode === 'DIGITAL' || input.paymentMode === 'SPLIT'
+          ? input.digitalPaymentMethod
+          : null,
+    });
   });
 
   tx();
-
-    writeAuditLog('SALE_CREATED', 'SALE', saleId, {
-    paymentMode: input.paymentMode,
-    cashAmountPaise: cashPaise,
-    digitalAmountPaise: digitalPaise,
-    digitalPaymentMethod:
-      input.paymentMode === 'DIGITAL' ||
-      input.paymentMode === 'SPLIT'
-        ? input.digitalPaymentMethod
-        : null,
-  });
 
   return getSaleById(saleId);
 }
@@ -734,13 +711,13 @@ export function cancelSale(id: number, reason: string): SaleRecord {
     db.prepare(
       "UPDATE sales SET status = 'CANCELLED', cancelled_reason = ? WHERE id = ?"
     ).run(cleanReason, sid);
+
+    writeAuditLog('SALE_CANCELLED', 'SALE', sid, {
+      reason: cleanReason,
+    });
   });
 
   tx();
-
-  writeAuditLog('SALE_CANCELLED', 'SALE', sid, {
-    reason: cleanReason,
-  });
 
   return getSaleById(sid);
 }

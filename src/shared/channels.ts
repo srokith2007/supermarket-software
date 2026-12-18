@@ -19,6 +19,8 @@ export const IPC = {
   PRODUCTS_BARCODE_DRAFT_SAVE: 'products:barcode-draft:save',
   PRODUCTS_TOGGLE_ACTIVE: 'products:toggleActive',
   PRODUCTS_DELETE: 'products:delete',
+  PRODUCTS_IMPORT_PREVIEW: 'products:import-preview',
+  PRODUCTS_IMPORT_COMMIT: 'products:import-commit',
 
   BATCHES_SAVE: 'batches:save',
   STOCK_ADJUST: 'stock:adjust',
@@ -34,6 +36,8 @@ export const IPC = {
   PURCHASES_UPDATE_SUPPLIER_INVOICE_NUMBER:
   'purchases:update-supplier-invoice-number',
   PURCHASES_CREATE: 'purchases:create',
+  PURCHASES_DELETE: 'purchases:delete',
+  SUPPLIER_RETURNS_DELETE: 'supplier-returns:delete',
 
   SALES_PREVIEW: 'sales:preview',
 SALES_CREATE: 'sales:create',
@@ -48,7 +52,6 @@ SALES_CANCEL: 'sales:cancel',
   HELD_BILLS_DELETE: 'heldBills:delete',
 
   PAYMENT_UPI_QR: 'payment:upiQr',
-  PAYMENT_VERIFY_UPI: 'payment:verifyUpi',
 
   DASHBOARD_SUMMARY: 'dashboard:summary',
 

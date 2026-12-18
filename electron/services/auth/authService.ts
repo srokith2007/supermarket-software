@@ -132,7 +132,7 @@ export function getCurrentUser(touch = true): AuthUser | null {
   return toUser(row);
 }
 
-function requireOwner(): AuthUser {
+export function requireOwner(): AuthUser {
   const user = getCurrentUser();
   if (user?.role !== 'OWNER') throw new AppError('FORBIDDEN', 'Owner access is required.');
   return user;
@@ -140,7 +140,7 @@ function requireOwner(): AuthUser {
 
 export function listEmployees(): AuthUser[] {
   requireOwner();
-  return (getDb().prepare("SELECT * FROM users WHERE role = 'EMPLOYEE' ORDER BY name").all() as UserRow[])
+  return (getDb().prepare("SELECT * FROM users WHERE role = 'EMPLOYEE' AND is_active = 1 ORDER BY name").all() as UserRow[])
     .map(toUser);
 }
 
@@ -149,11 +149,26 @@ export async function createEmployee(input: { email: string; name: string; passw
   return { id: await insertUser(input.email, input.name, input.password, 'EMPLOYEE') };
 }
 
-export async function updateEmployee(id: number, patch: { password?: string; isActive?: boolean }) {
+export async function updateEmployee(
+  id: number,
+  patch: { password?: string; isActive?: boolean; deleted?: boolean }
+) {
   requireOwner();
   const db = getDb();
   if (!db.prepare("SELECT 1 FROM users WHERE id = ? AND role = 'EMPLOYEE'").get(id)) {
     throw new AppError('NOT_FOUND', 'Employee not found.');
+  }
+  if (patch.deleted) {
+    if (patch.password !== undefined || patch.isActive !== undefined) {
+      throw new AppError('VALIDATION_ERROR', 'Account deletion cannot be combined with other employee updates.');
+    }
+    db.prepare(`
+      UPDATE users
+      SET is_active = 0, failed_attempts = 0, locked_until = 0, updated_at = ?
+      WHERE id = ? AND role = 'EMPLOYEE'
+    `).run(new Date().toISOString(), id);
+    writeAuditLog('USER_DELETED', 'USER', id, { archived: true });
+    return;
   }
   if (patch.password !== undefined) {
     const passwordHash = await hash(checkPassword(patch.password), ARGON);

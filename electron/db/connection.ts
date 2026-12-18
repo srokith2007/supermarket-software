@@ -35,13 +35,34 @@ export function getDb(): Database.Database {
 }
 
 export function closeDb(): void {
-  if (dbInstance) {
-    try {
-      dbInstance.pragma('wal_checkpoint(TRUNCATE)');
-      dbInstance.close();
-    } catch {
-      // ignore close errors during shutdown/restore
+  const db = dbInstance;
+  if (!db) return;
+
+  let checkpointError: unknown;
+  try {
+    const result = db.pragma('wal_checkpoint(TRUNCATE)') as
+      | { busy?: number }
+      | Array<{ busy?: number }>;
+    const checkpoint = Array.isArray(result) ? result[0] : result;
+    if (checkpoint?.busy) {
+      throw new Error(`Database WAL checkpoint is busy (${checkpoint.busy}).`);
     }
-    dbInstance = null;
+  } catch (error) {
+    checkpointError = error;
   }
+
+  try {
+    db.close();
+  } catch (closeError) {
+    if (!db.open) dbInstance = null;
+    if (checkpointError) {
+      throw new Error(
+        `Database checkpoint failed (${String(checkpointError)}); database close also failed (${String(closeError)}).`
+      );
+    }
+    throw closeError;
+  }
+
+  dbInstance = null;
+  if (checkpointError) throw checkpointError;
 }

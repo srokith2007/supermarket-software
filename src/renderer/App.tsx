@@ -24,15 +24,13 @@ import { Suppliers } from './pages/Suppliers';
 type RouteKey = 'pos' | 'dashboard' | 'products' | 'suppliers' | 'purchases' | 'sales' | 'employees' | 'settings';
 
 const DEFAULT_SETTINGS: StoreSettings = {
-  storeName: 'Annai Super Mart',
-  addressLine1: 'No. 42, Arcot Road, Kodambakkam',
+  storeName: '',
+  addressLine1: '',
   addressLine2: '',
-  cityStatePin: 'Chennai, Tamil Nadu - 600024',
-  gstin: '33AABCA1234F1Z5',
-  stateCode: '33',
-  phone: '+91 44 2480 1122',
-  upiId: 'annaisupermart@okicici',
-  upiPayeeName: 'Annai Super Mart',
+  cityStatePin: '',
+  gstin: '',
+  stateCode: '',
+  phone: '',
   invoicePrefix: 'INV-',
   purchasePrefix: 'PUR-',
   lowStockThreshold: 10,
@@ -46,6 +44,7 @@ export function App() {
   // Stays mounted while locked, so the same user gets their cart back.
   const [shown, setShown] = useState<AuthUser | null>(null);
   const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
+  const [unknownBarcodeToAdd, setUnknownBarcodeToAdd] = useState<string | null>(null);
   const shell = useRef<HTMLDivElement>(null);
   const shownId = useRef<number | null>(null);
   const locked = !status?.user;
@@ -56,7 +55,17 @@ export function App() {
       if (next.user.id !== shownId.current) {
         shownId.current = next.user.id;
         setRoute('pos');
-        setSettings(unwrap(await api.settings.get()));
+        const storeSettings = unwrap(await api.settings.get());
+        setSettings(storeSettings);
+        if (
+          next.user.role === 'OWNER' &&
+          (!storeSettings.storeName.trim() ||
+            !storeSettings.addressLine1.trim() ||
+            !storeSettings.cityStatePin.trim() ||
+            !storeSettings.stateCode.trim())
+        ) {
+          setRoute('settings');
+        }
       }
       setShown(next.user);
     }
@@ -72,6 +81,12 @@ export function App() {
   useEffect(() => {
     shell.current?.toggleAttribute('inert', locked);
   }, [locked, shown]);
+
+  useEffect(() => {
+    if (!status?.user || status.user.role !== 'OWNER') {
+      setUnknownBarcodeToAdd(null);
+    }
+  }, [status?.user]);
 
   const handleLock = async () => {
     await api.auth.logout();
@@ -138,7 +153,15 @@ export function App() {
 
     {/* Main Content Area */}
 <main className="flex-1 min-w-0 overflow-y-auto">
-  {route === 'pos' && <PosBilling settings={settings} />}
+  {route === 'pos' && (
+    <PosBilling
+      settings={settings}
+      isActive={!unknownBarcodeToAdd || !status?.user}
+      onAddUnknownBarcode={
+        shown.role === 'OWNER' ? setUnknownBarcodeToAdd : undefined
+      }
+    />
+  )}
   {route === 'dashboard' && <Dashboard />}
   {route === 'products' && <ProductsStock />}
   {route === 'suppliers' && <Suppliers />}
@@ -153,6 +176,25 @@ export function App() {
           />
         )}
       </main>
+      {unknownBarcodeToAdd && status?.user?.role === 'OWNER' && (
+        <div className="fixed inset-0 z-[100] flex flex-col bg-slate-50">
+          <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white px-5 py-3">
+    <div className="text-sm font-semibold text-slate-800">
+      Add scanned barcode: <span className="font-mono">{unknownBarcodeToAdd}</span>
+    </div>
+    <button
+      type="button"
+      onClick={() => setUnknownBarcodeToAdd(null)}
+      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold hover:bg-slate-100"
+    >
+      Return to Billing
+    </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+    <ProductsStock initialBarcode={unknownBarcodeToAdd} />
+          </div>
+        </div>
+      )}
     </div>
     )}
     </>

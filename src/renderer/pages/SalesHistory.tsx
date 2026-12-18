@@ -1,6 +1,6 @@
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Ban, Eye, CheckCircle2, Printer } from 'lucide-react';
+import { Ban, Eye, Printer } from 'lucide-react';
 import { api, unwrap } from '../api';
 import { Modal } from '../components/Modal';
 import { Receipt80mm } from '../components/Receipt80mm';
@@ -199,28 +199,6 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
       setCancelTarget(null);
       setFeedback(
         `Cancelled ${cancelledSale.invoiceNumber} and restored batch stock.`
-      );
-
-      await loadSales();
-    } catch (e) {
-      setErrMsg((e as Error).message);
-    }
-  };
-
-  const handleVerifyUpi = async (
-    saleId: number,
-    upiStatus: 'PAID' | 'FAILED'
-  ) => {
-    setErrMsg(null);
-
-    try {
-      const updated = unwrap(
-        await api.payment.verifyUpi(saleId, upiStatus)
-      );
-
-      setSelectedSale(updated);
-      setFeedback(
-        `Updated UPI status for ${updated.invoiceNumber} to ${upiStatus}.`
       );
 
       await loadSales();
@@ -474,27 +452,6 @@ export const SalesHistory: React.FC<SalesHistoryProps> = ({ settings }) => {
           {selectedSale && (
             <div className="space-y-4">
               <Receipt80mm sale={selectedSale} settings={settings} />
-
-              {selectedSale.upiAmountPaise > 0 &&
-                selectedSale.upiStatus === 'PENDING' && (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleVerifyUpi(selectedSale.id, 'PAID')}
-                      className="flex-1 inline-flex items-center justify-center gap-1 py-2 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Confirm UPI Paid
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleVerifyUpi(selectedSale.id, 'FAILED')}
-                      className="py-2 px-3 rounded-lg border border-red-300 text-red-700 text-xs font-semibold"
-                    >
-                      Mark Failed
-                    </button>
-                  </div>
-                )}
 
               <PrintActions
                 saleId={selectedSale.id}

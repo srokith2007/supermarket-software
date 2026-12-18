@@ -1,4 +1,4 @@
-const test = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('events');
 const fs = require('fs');
@@ -57,11 +57,20 @@ Module._load = function (request, ...rest) {
 const out = path.join(__dirname, '..', 'dist-electron');
 const protocol = require(path.join(out, 'electron', 'weighing', 'scaleProtocol'));
 const scale = require(path.join(out, 'electron', 'weighing', 'scaleService'));
-const { getDb } = require(path.join(out, 'electron', 'db', 'connection'));
+const { getDb, closeDb } = require(path.join(out, 'electron', 'db', 'connection'));
 const { runMigrations } = require(path.join(out, 'electron', 'db', 'migrations'));
 const settings = require(path.join(out, 'electron', 'services', 'settingsService'));
 
 runMigrations(getDb());
+
+after(() => {
+  try {
+    closeDb();
+  } finally {
+    Module._load = load;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 const scaleConfig = (overrides = {}) => ({
   enabled: true,

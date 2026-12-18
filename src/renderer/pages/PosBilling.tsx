@@ -45,9 +45,15 @@ interface CartEntry extends CartLineInput {
 
 interface PosBillingProps {
   settings: StoreSettings;
+  isActive?: boolean;
+  onAddUnknownBarcode?: (barcode: string) => void;
 }
 
-export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
+export const PosBilling: React.FC<PosBillingProps> = ({
+  settings,
+  isActive = true,
+  onAddUnknownBarcode,
+}) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
@@ -72,6 +78,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   const [completedSale, setCompletedSale] = useState<SaleRecord | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [heldBills, setHeldBills] = useState<HeldBillRecord[]>([]);
   const [loadingHeldBills, setLoadingHeldBills] = useState(false);
@@ -403,11 +410,13 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
     scanInProgressRef.current = true;
     setErrorBanner(null);
+    setUnknownBarcode(null);
 
     try {
       const matches = unwrap(await api.products.lookup(code));
 
       if (matches.length === 0) {
+        setUnknownBarcode(code);
         setErrorBanner(`Product Not Found: ${code}`);
         return;
       }
@@ -432,6 +441,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
         );
       }
     } catch (err) {
+      setUnknownBarcode(null);
       setErrorBanner((err as Error).message);
     } finally {
       setSearchQuery('');
@@ -462,6 +472,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
   }, [searchQuery]);
 
   useEffect(() => {
+    if (!isActive) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const isEditable = Boolean(
@@ -489,9 +500,10 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [isActive]);
 
   useEffect(() => {
+    if (!isActive) return;
     let buffer = '';
     let firstKeyTime = 0;
     let lastKeyTime = 0;
@@ -499,6 +511,8 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
     let cashValueBeforeScan = '';
 
     const handleGlobalScan = (e: KeyboardEvent) => {
+      if (e.target === searchInputRef.current) return;
+
       if (e.ctrlKey || e.altKey || e.metaKey) {
         buffer = '';
         scanTarget = null;
@@ -552,7 +566,7 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
 
     window.addEventListener('keydown', handleGlobalScan, true);
     return () => window.removeEventListener('keydown', handleGlobalScan, true);
-  }, []);
+  }, [isActive]);
 
   useEffect(() => {
     let active = true;
@@ -814,15 +828,33 @@ export const PosBilling: React.FC<PosBillingProps> = ({ settings }) => {
         {errorBanner && (
           <div className="mx-3.5 mt-3 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between">
             <span>{errorBanner}</span>
-            <button
-              onClick={() => {
-                setErrorBanner(null);
-                searchInputRef.current?.focus();
-              }}
-              className="font-semibold ml-2"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-3 ml-2 shrink-0">
+              {unknownBarcode && onAddUnknownBarcode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const barcode = unknownBarcode;
+                    setUnknownBarcode(null);
+                    setErrorBanner(null);
+                    onAddUnknownBarcode(barcode);
+                  }}
+                  className="font-semibold underline"
+                >
+                  Add Product
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setUnknownBarcode(null);
+                  setErrorBanner(null);
+                  searchInputRef.current?.focus();
+                }}
+                className="font-semibold"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 

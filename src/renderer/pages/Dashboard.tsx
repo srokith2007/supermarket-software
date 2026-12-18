@@ -146,7 +146,9 @@ export const Dashboard: React.FC = () => {
                 {formatInrFromPaise(summary.digitalCollectedPaise)}
               </div>
               <div className="text-[11px] text-slate-500 mt-1">
-                UPI and card payments received
+                UPI {formatInrFromPaise(summary.upiCollectedPaise)} · Credit {formatInrFromPaise(summary.creditCardCollectedPaise)} · Debit {formatInrFromPaise(summary.debitCardCollectedPaise)}
+                {summary.otherDigitalCollectedPaise > 0 &&
+                  ` · Other ${formatInrFromPaise(summary.otherDigitalCollectedPaise)}`}
               </div>
             </div>
 

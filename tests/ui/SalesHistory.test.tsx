@@ -14,8 +14,6 @@ const settings: StoreSettings = {
   gstin: '',
   stateCode: '33',
   phone: '',
-  upiId: '',
-  upiPayeeName: '',
   invoicePrefix: 'INV',
   purchasePrefix: 'PUR',
   lowStockThreshold: 5,

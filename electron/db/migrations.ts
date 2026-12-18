@@ -3,6 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { getBackupDir } from './connection';
 
+export const LATEST_SCHEMA_VERSION = 12;
+
 function applyMigrations(db: Database.Database): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -307,12 +309,13 @@ function applyMigrations(db: Database.Database): void {
     `);
   }
 
-  // Existing generic DIGITAL and historical UPI records are assigned UPI,
-  // as requested. Existing sales and their amounts remain unchanged.
+  // Preserve generic DIGITAL records without inventing a UPI method.
+  // Only existing historical rows explicitly tagged UPI are assigned UPI.
+  // Sales amounts and all other payment methods remain unchanged.
   db.exec(`
     UPDATE sales
     SET digital_payment_method = 'UPI'
-    WHERE payment_mode IN ('DIGITAL', 'UPI')
+    WHERE payment_mode = 'UPI'
       AND digital_payment_method IS NULL
   `);
 
@@ -419,6 +422,26 @@ function applyMigrations(db: Database.Database): void {
       'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
     ).run(11, 'supplier_returns', new Date().toISOString());
   }
+
+  if (!db.prepare('SELECT version FROM schema_migrations WHERE version = 12').get()) {
+    const returnItemColumns = db
+    .prepare('PRAGMA table_info(supplier_return_items)')
+    .all() as Array<{ name: string }>;
+    if (!returnItemColumns.some((column) => column.name === 'purchase_item_id')) {
+    db.exec(`
+      ALTER TABLE supplier_return_items
+      ADD COLUMN purchase_item_id INTEGER
+      REFERENCES purchase_items(id) ON DELETE RESTRICT
+    `);
+    }
+    db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_supplier_return_items_purchase_item
+    ON supplier_return_items(purchase_item_id);
+    `);
+    db.prepare(
+    'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+    ).run(12, 'supplier_return_purchase_item_link', new Date().toISOString());
+  }
 }
 
 /** Copies an existing installation once, before the account tables are added. */
@@ -436,6 +459,19 @@ function backupBeforeUpgrade(db: Database.Database): void {
 }
 
 export function runMigrations(db: Database.Database): void {
+  const hasMigrations = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+  ).get();
+  if (hasMigrations) {
+    const currentVersion = db.prepare(
+      'SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations'
+    ).get() as { version: number };
+    if (currentVersion.version > LATEST_SCHEMA_VERSION) {
+      throw new Error(
+        `Database schema version ${currentVersion.version} is newer than the supported version ${LATEST_SCHEMA_VERSION}.`
+      );
+    }
+  }
   backupBeforeUpgrade(db);
   // All or nothing: a failure leaves the database as it was.
   db.transaction(() => applyMigrations(db))();

@@ -51,7 +51,11 @@ export function requirePositiveQty(qty: unknown, fieldName = 'Quantity'): number
     );
   }
 
-  return Math.round(n * 1000) / 1000;
+  const milliUnits = Math.round(n * 1000);
+  if (!Number.isSafeInteger(milliUnits)) {
+    throw new AppError('VALIDATION_ERROR', `${fieldName} is too large.`);
+  }
+  return milliUnits / 1000;
 }
 
 // Strict validator for quantities where zero is allowed.
@@ -72,13 +76,36 @@ export function requireNonNegativeQty(qty: unknown, fieldName = 'Quantity'): num
     );
   }
 
-  return Math.round(n * 1000) / 1000;
+  const milliUnits = Math.round(n * 1000);
+  if (!Number.isSafeInteger(milliUnits)) {
+    throw new AppError('VALIDATION_ERROR', `${fieldName} is too large.`);
+  }
+  return milliUnits / 1000;
+}
+
+export function requireStockDeltaQty(qty: unknown, fieldName = 'Stock change'): number {
+  const n = Number(qty);
+  if (!Number.isFinite(n) || n === 0) {
+    throw new AppError('VALIDATION_ERROR', `${fieldName} must be a non-zero quantity.`);
+  }
+
+  const milliUnits = Math.round(n * 1000);
+  if (
+    Math.abs(n * 1000 - milliUnits) > 0.000001 ||
+    !Number.isSafeInteger(milliUnits)
+  ) {
+    throw new AppError(
+      'VALIDATION_ERROR',
+      `${fieldName} must have no more than 3 decimal places and be within the supported range.`
+    );
+  }
+  return milliUnits / 1000;
 }
 
 export function requireNonNegativePaise(amount: unknown, fieldName = 'Amount'): number {
   const n = Number(amount);
 
-  if (!Number.isInteger(n) || n < 0) {
+  if (!Number.isSafeInteger(n) || n < 0) {
     throw new AppError('VALIDATION_ERROR', `${fieldName} must be a non-negative integer in paise.`);
   }
 
@@ -166,6 +193,19 @@ export function validateGstin(gstin: string): string {
 export function validateIsoDate(dateStr: string, fieldName = 'Date'): string {
   if (!DATE_REGEX.test(dateStr)) {
     throw new AppError('VALIDATION_ERROR', `${fieldName} must be in YYYY-MM-DD format.`);
+  }
+
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const date = new Date(0);
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCFullYear(year, month - 1, day);
+  if (
+    year < 1 ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    throw new AppError('VALIDATION_ERROR', `${fieldName} must be a real calendar date.`);
   }
 
   return dateStr;

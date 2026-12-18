@@ -19,6 +19,7 @@ import {
   validateIsoDate,
 } from './validation';
 import type { PurchaseLineInput, PurchaseLineRecord, PurchaseRecord } from '../../src/shared/types';
+import { requireOwner } from './auth/authService';
 
 export function createPurchase(input: {
   supplierId: number;
@@ -76,7 +77,7 @@ export function createPurchase(input: {
 
     for (const rawLine of input.lines) {
       const productId = requirePositiveId(rawLine.productId, 'productId');
-            const supplierProduct = db.prepare(
+      const supplierProduct = db.prepare(
         'SELECT 1 FROM supplier_products WHERE supplier_id = ? AND product_id = ?'
       ).get(supplierId, productId);
 
@@ -99,6 +100,18 @@ export function createPurchase(input: {
       const purchaseRatePaise = requirePositivePaise(rawLine.purchaseRatePaise, 'Purchase rate');
       const sellingPricePaise = requirePositivePaise(rawLine.sellingPricePaise, 'Selling price');
       const gstRate = validateGstRate(rawLine.gstRatePercent);
+      if (typeof rawLine.taxInclusive !== 'boolean') {
+        throw new AppError('VALIDATION_ERROR', 'Tax treatment must be inclusive or exclusive.');
+      }
+      const supplierBatchNumber = rawLine.supplierBatchNumber == null
+        ? null
+        : requireNonEmptyString(rawLine.supplierBatchNumber, 'Supplier batch number');
+      if (supplierBatchNumber && supplierBatchNumber.length > 100) {
+        throw new AppError('VALIDATION_ERROR', 'Supplier batch number cannot exceed 100 characters.');
+      }
+      const expiryDate = rawLine.expiryDate == null || rawLine.expiryDate === ''
+        ? null
+        : validateIsoDate(rawLine.expiryDate, 'Expiry date');
       const batchCode = rawLine.batchCode?.trim() || '';
 
       const grossLinePaise = Math.round(billedQty * purchaseRatePaise);
@@ -146,7 +159,7 @@ export function createPurchase(input: {
         mrpPaise,
         purchaseRatePaise,
         sellingPricePaise,
-        rawLine.expiryDate || null,
+        expiryDate,
         now
       );
       const batchId = Number(bRes.lastInsertRowid);
@@ -161,6 +174,8 @@ export function createPurchase(input: {
           sellingPricePaise,
           gstRatePercent: gstRate,
           batchCode: resolvedBatchCode,
+          supplierBatchNumber,
+          expiryDate,
         },
         productId,
         batchId,
@@ -218,7 +233,7 @@ export function createPurchase(input: {
         c.line.gstRatePercent,
         c.line.taxInclusive ? 1 : 0,
         c.line.expiryDate || null,
-        c.line.supplierBatchNumber?.trim() || null,
+        c.line.supplierBatchNumber,
         c.lineSubtotalPaise,
         c.lineCgstPaise,
         c.lineSgstPaise,
@@ -237,10 +252,10 @@ export function createPurchase(input: {
         notes: `Purchase ${purchaseNumber} (Billed ${c.line.billedQty} + Free ${c.line.freeQty})`,
       });
     }
+    writeAuditLog('PURCHASE_CREATED', 'PURCHASE', purchaseId, { purchaseNumber, totalPaise });
   });
 
   tx();
-  writeAuditLog('PURCHASE_CREATED', 'PURCHASE', purchaseId, { purchaseNumber, totalPaise });
   return getPurchaseById(purchaseId);
 }
 
@@ -248,7 +263,12 @@ export function listPurchases(limit = 50): PurchaseRecord[] {
   const db = getDb();
   const rows = db
     .prepare(`
-      SELECT p.*, s.name AS supplier_name, s.gstin AS supplier_gstin, s.state_code AS supplier_state_code
+      SELECT p.*, s.name AS supplier_name, s.gstin AS supplier_gstin, s.state_code AS supplier_state_code,
+        EXISTS (
+          SELECT 1 FROM stock_movements sm
+          WHERE sm.reason = 'PURCHASE_REVERSAL'
+            AND sm.ref_type = 'PURCHASE_REVERSAL' AND sm.ref_id = p.id
+        ) AS is_reversed
       FROM purchases p
       JOIN suppliers s ON s.id = p.supplier_id
       ORDER BY p.id DESC
@@ -274,6 +294,7 @@ export function listPurchases(limit = 50): PurchaseRecord[] {
     totalPaise: Number(r.total_paise),
     notes: r.notes ? String(r.notes) : null,
     createdAt: String(r.created_at),
+    isReversed: Number(r.is_reversed) === 1,
   }));
 }
 
@@ -282,7 +303,12 @@ export function getPurchaseById(id: number): PurchaseRecord {
   const db = getDb();
   const r = db
     .prepare(`
-      SELECT p.*, s.name AS supplier_name, s.gstin AS supplier_gstin, s.state_code AS supplier_state_code
+      SELECT p.*, s.name AS supplier_name, s.gstin AS supplier_gstin, s.state_code AS supplier_state_code,
+        EXISTS (
+          SELECT 1 FROM stock_movements sm
+          WHERE sm.reason = 'PURCHASE_REVERSAL'
+            AND sm.ref_type = 'PURCHASE_REVERSAL' AND sm.ref_id = p.id
+        ) AS is_reversed
       FROM purchases p
       JOIN suppliers s ON s.id = p.supplier_id
       WHERE p.id = ?
@@ -344,6 +370,7 @@ export function getPurchaseById(id: number): PurchaseRecord {
     totalPaise: Number(r.total_paise),
     notes: r.notes ? String(r.notes) : null,
     createdAt: String(r.created_at),
+    isReversed: Number(r.is_reversed) === 1,
     lines,
   };
 }
@@ -364,12 +391,21 @@ export function updatePurchaseSupplierInvoiceNumber(
 
   const db = getDb();
 
-  const purchase = db.prepare(
-    'SELECT id, supplier_id FROM purchases WHERE id = ?'
-  ).get(id) as { id: number; supplier_id: number } | undefined;
+  const purchase = db.prepare(`
+    SELECT p.id, p.supplier_id,
+      EXISTS (
+        SELECT 1 FROM stock_movements sm
+        WHERE sm.reason = 'PURCHASE_REVERSAL'
+          AND sm.ref_type = 'PURCHASE_REVERSAL' AND sm.ref_id = p.id
+      ) AS is_reversed
+    FROM purchases p WHERE p.id = ?
+  `).get(id) as { id: number; supplier_id: number; is_reversed: number } | undefined;
 
   if (!purchase) {
     throw new AppError('NOT_FOUND', 'Purchase not found.');
+  }
+  if (purchase.is_reversed) {
+    throw new AppError('CONFLICT', 'Supplier invoice number cannot be changed on a reversed purchase.');
   }
 
   try {
@@ -396,4 +432,134 @@ export function updatePurchaseSupplierInvoiceNumber(
   );
 
   return getPurchaseById(id);
+}
+
+export function deletePurchase(purchaseId: number): { reversed: boolean } {
+  requireOwner();
+  const id = requirePositiveId(purchaseId, 'purchaseId');
+  const db = getDb();
+  let purchaseNumber = '';
+  const tx = db.transaction(() => {
+    const purchase = db.prepare(`
+      SELECT p.purchase_number,
+        EXISTS (
+          SELECT 1 FROM stock_movements sm
+          WHERE sm.reason = 'PURCHASE_REVERSAL'
+            AND sm.ref_type = 'PURCHASE_REVERSAL' AND sm.ref_id = p.id
+        ) AS is_reversed
+      FROM purchases p WHERE p.id = ?
+    `).get(id) as { purchase_number: string; is_reversed: number } | undefined;
+    if (!purchase) throw new AppError('NOT_FOUND', 'Purchase not found.');
+    if (purchase.is_reversed) {
+      throw new AppError('CONFLICT', 'Purchase has already been reversed.');
+    }
+    purchaseNumber = purchase.purchase_number;
+
+    const lines = db.prepare(`
+      SELECT id, product_id, batch_id, billed_qty, free_qty
+      FROM purchase_items WHERE purchase_id = ?
+      ORDER BY id ASC
+    `).all(id) as Array<{
+      id: number;
+      product_id: number;
+      batch_id: number;
+      billed_qty: number;
+      free_qty: number;
+    }>;
+    if (lines.length === 0) {
+      throw new AppError('VALIDATION_ERROR', 'Purchase has no purchase lines and cannot be safely reversed.');
+    }
+    const purchaseMovementCount = db.prepare(`
+      SELECT COUNT(*) AS count FROM stock_movements
+      WHERE reason = 'PURCHASE' AND ref_type = 'PURCHASE' AND ref_id = ?
+    `).get(id) as { count: number };
+    if (Number(purchaseMovementCount.count) !== lines.length) {
+      throw new AppError('CONFLICT', 'Purchase has missing or inconsistent stock movement history.');
+    }
+
+    const uniqueBatches = new Set<number>();
+    for (const line of lines) {
+      const receivedQty = Math.round((Number(line.billed_qty) + Number(line.free_qty)) * 1000) / 1000;
+      if (!Number.isFinite(receivedQty) || receivedQty <= 0) {
+        throw new AppError('CONFLICT', `Purchase line #${line.id} has an invalid quantity.`);
+      }
+      if (uniqueBatches.has(line.batch_id)) {
+        throw new AppError('CONFLICT', `Purchase contains duplicate batch #${line.batch_id}; reversal was rejected.`);
+      }
+      uniqueBatches.add(line.batch_id);
+
+      const batch = db.prepare(`
+        SELECT id, product_id, stock_qty
+        FROM product_batches WHERE id = ?
+      `).get(line.batch_id) as { id: number; product_id: number; stock_qty: number } | undefined;
+      if (!batch || batch.product_id !== line.product_id) {
+        throw new AppError('CONFLICT', `Purchase line #${line.id} has a missing or mismatched batch.`);
+      }
+
+      if (db.prepare('SELECT 1 FROM sale_items WHERE batch_id = ? LIMIT 1').get(line.batch_id)) {
+        throw new AppError('CONFLICT', `Purchase cannot be reversed: batch #${line.batch_id} has sales history.`);
+      }
+      if (db.prepare('SELECT 1 FROM supplier_return_items WHERE batch_id = ? LIMIT 1').get(line.batch_id)) {
+        throw new AppError('CONFLICT', `Purchase cannot be reversed: batch #${line.batch_id} is linked to a supplier return.`);
+      }
+
+      if (Math.round(Number(batch.stock_qty) * 1000) / 1000 !== receivedQty) {
+        throw new AppError(
+          'CONFLICT',
+          `Purchase cannot be reversed: batch #${line.batch_id} has stock changes or consumed stock.`
+        );
+      }
+
+      const movements = db.prepare(`
+        SELECT id, product_id, reason, ref_type, ref_id, delta_qty
+        FROM stock_movements WHERE batch_id = ?
+        ORDER BY id ASC
+      `).all(line.batch_id) as Array<{
+        id: number;
+        product_id: number;
+        reason: string;
+        ref_type: string | null;
+        ref_id: number | null;
+        delta_qty: number;
+      }>;
+      if (
+        movements.length !== 1 ||
+        movements[0].product_id !== line.product_id ||
+        movements[0].reason !== 'PURCHASE' ||
+        movements[0].ref_type !== 'PURCHASE' ||
+        movements[0].ref_id !== id ||
+        Math.round(Number(movements[0].delta_qty) * 1000) / 1000 !== receivedQty
+      ) {
+        throw new AppError(
+          'CONFLICT',
+          `Purchase cannot be reversed: batch #${line.batch_id} has missing, inconsistent, or subsequent stock history.`
+        );
+      }
+    }
+
+    for (const line of lines) {
+      const quantity = Math.round((Number(line.billed_qty) + Number(line.free_qty)) * 1000) / 1000;
+      db.prepare('UPDATE product_batches SET stock_qty = 0 WHERE id = ?')
+        .run(line.batch_id);
+      db.prepare(`
+        INSERT INTO stock_movements (
+          product_id, batch_id, delta_qty, reason, ref_type, ref_id, notes, created_at
+        ) VALUES (?, ?, ?, 'PURCHASE_REVERSAL', 'PURCHASE_REVERSAL', ?, ?, ?)
+      `).run(
+        line.product_id,
+        line.batch_id,
+        -quantity,
+        id,
+        `Reversal of purchase ${purchaseNumber}`,
+        new Date().toISOString()
+      );
+    }
+    writeAuditLog('PURCHASE_REVERSED', 'PURCHASE', id, {
+      purchaseNumber,
+      lineCount: lines.length,
+    });
+  });
+
+  tx();
+  return { reversed: true };
 }

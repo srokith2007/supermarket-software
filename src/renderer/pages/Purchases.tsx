@@ -2,7 +2,12 @@
 import React, { useEffect, useState } from 'react';
 import { Truck, Plus, Eye, Printer, X } from 'lucide-react';
 import { api, unwrap } from '../api';
-import { formatInrFromPaise, rupeesToPaise } from '../../../electron/services/money';
+import {
+  extractTaxFromInclusiveGross,
+  formatInrFromPaise,
+  rupeesToPaise,
+  splitTaxAmounts,
+} from '../../../electron/services/money';
 import {
   canProceedWithPurchasePricing,
   purchasePriceWarningRequired,
@@ -12,9 +17,55 @@ import type {
   PurchaseRecord,
   Supplier,
   SupplierProduct,
+  SupplierReturnableItem,
   SupplierReturnRecord,
   StoreSettings,
 } from '@shared/types';
+
+interface PurchaseDraftLine {
+  id: number;
+  productId: number;
+  supplierBatchNumber: string;
+  billedQty: string;
+  freeQty: string;
+  purchaseRate: string;
+  mrp: string;
+  sellingPrice: string;
+  gstRate: string;
+  taxInclusive: boolean;
+  expiryDate: string;
+  warningAcknowledged: boolean;
+}
+
+interface ReturnDraftLine {
+  id: number;
+  productId: number;
+  purchaseItemId: number;
+  returnedQty: string;
+}
+
+function getDraftPurchaseAmounts(line: PurchaseDraftLine, isSameState: boolean) {
+  const quantity = Number(line.billedQty) || 0;
+  const ratePaise = rupeesToPaise(Number(line.purchaseRate) || 0);
+  const grossPaise = Math.round(quantity * ratePaise);
+  const gstRate = Number(line.gstRate) || 0;
+
+  if (line.taxInclusive) {
+    const tax = extractTaxFromInclusiveGross(grossPaise, gstRate, isSameState);
+    return {
+      subtotalPaise: tax.taxablePaise,
+      taxPaise: tax.cgstPaise + tax.sgstPaise + tax.igstPaise,
+      totalPaise: grossPaise,
+    };
+  }
+
+  const tax = splitTaxAmounts(grossPaise, gstRate, isSameState);
+  return {
+    subtotalPaise: grossPaise,
+    taxPaise: tax.totalTaxPaise,
+    totalPaise: grossPaise + tax.totalTaxPaise,
+  };
+}
 
 export const Purchases: React.FC = () => {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
@@ -28,18 +79,8 @@ export const Purchases: React.FC = () => {
     () => new Date().toISOString().slice(0, 10)
   );
   const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState('');
-  const [productId, setProductId] = useState<number>(0);
-
-  const [batchCode, setBatchCode] = useState('');
-  const [supplierBatchNumber, setSupplierBatchNumber] = useState('');
-  const [mrpRupees, setMrpRupees] = useState('');
-  const [purRateRupees, setPurRateRupees] = useState('');
-  const [sellRupees, setSellRupees] = useState('');
-  const [billedQty, setBilledQty] = useState('');
-  const [freeQty, setFreeQty] = useState('0');
-  const [gstRate, setGstRate] = useState('5');
-  const [purchasePriceWarningAcknowledged, setPurchasePriceWarningAcknowledged] =
-    useState(false);
+  const [purchaseLines, setPurchaseLines] = useState<PurchaseDraftLine[]>([]);
+  const nextPurchaseLineId = React.useRef(0);
 
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,19 +92,36 @@ export const Purchases: React.FC = () => {
   const [supplierInvoiceEdit, setSupplierInvoiceEdit] = useState('');
   const [savingSupplierInvoice, setSavingSupplierInvoice] = useState(false);
   const [returnSupplierId, setReturnSupplierId] = useState(0);
-  const [returnProductSearch, setReturnProductSearch] = useState('');
-  const [returnProductResults, setReturnProductResults] = useState<Product[]>([]);
-  const [returnProduct, setReturnProduct] = useState<Product | null>(null);
-  const [returnBatchId, setReturnBatchId] = useState(0);
-  const [returnQty, setReturnQty] = useState('');
+  const [returnSupplierProducts, setReturnSupplierProducts] = useState<SupplierProduct[]>([]);
+  const [returnableItems, setReturnableItems] = useState<SupplierReturnableItem[]>([]);
+  const [returnLines, setReturnLines] = useState<ReturnDraftLine[]>([]);
   const [returnCreditNote, setReturnCreditNote] = useState('');
   const [returnNotes, setReturnNotes] = useState('');
   const [savingReturn, setSavingReturn] = useState(false);
-  const returnSearchRequest = React.useRef(0);
-  const purchasePriceWarning = purchasePriceWarningRequired(
-    purRateRupees,
-    sellRupees
-  );
+  const returnRequest = React.useRef(0);
+  const nextReturnLineId = React.useRef(0);
+
+  const createPurchaseLine = (productId = 0): PurchaseDraftLine => ({
+    id: ++nextPurchaseLineId.current,
+    productId,
+    supplierBatchNumber: '',
+    billedQty: '',
+    freeQty: '0',
+    purchaseRate: '',
+    mrp: '',
+    sellingPrice: '',
+    gstRate: '5',
+    taxInclusive: true,
+    expiryDate: '',
+    warningAcknowledged: false,
+  });
+
+  const createReturnLine = (): ReturnDraftLine => ({
+    id: ++nextReturnLineId.current,
+    productId: 0,
+    purchaseItemId: 0,
+    returnedQty: '',
+  });
 
   const loadAll = async () => {
     try {
@@ -89,24 +147,11 @@ export const Purchases: React.FC = () => {
   
 const supplierProductsRequest = React.useRef(0);
 
-const resetPurchaseLineEntry = () => {
-  setBatchCode('');
-  setSupplierBatchNumber('');
-  setMrpRupees('');
-  setPurRateRupees('');
-  setSellRupees('');
-  setBilledQty('');
-  setFreeQty('0');
-  setGstRate('5');
-  setPurchasePriceWarningAcknowledged(false);
-};
-
 const loadSupplierProducts = async (id: number) => {
   const requestId = ++supplierProductsRequest.current;
 
   setSupplierProducts([]);
-  setProductId(0);
-  resetPurchaseLineEntry();
+  setPurchaseLines([createPurchaseLine()]);
   setError(null);
 
   if (!id) return;
@@ -119,7 +164,9 @@ const loadSupplierProducts = async (id: number) => {
 
     setSupplierProducts(linked);
 
-    if (linked.length > 0) setProductId(linked[0].productId);
+    if (linked.length > 0) {
+      setPurchaseLines([createPurchaseLine(linked[0].productId)]);
+    }
   } catch (e) {
     if (requestId === supplierProductsRequest.current) {
       setError((e as Error).message);
@@ -134,6 +181,64 @@ const loadSupplierReturns = async () => {
     setError((e as Error).message);
   }
 };
+
+const loadReturnSupplierData = async (id: number) => {
+  const requestId = ++returnRequest.current;
+  setReturnSupplierProducts([]);
+  setReturnableItems([]);
+  setReturnLines([createReturnLine()]);
+  if (!id) return;
+
+  try {
+    const [linked, eligible] = await Promise.all([
+      api.suppliers.listProducts(id),
+      api.supplierReturns.listEligible(id),
+    ]);
+    if (requestId !== returnRequest.current) return;
+    setReturnSupplierProducts(unwrap(linked));
+    setReturnableItems(unwrap(eligible));
+  } catch (e) {
+    if (requestId === returnRequest.current) {
+      setError((e as Error).message);
+    }
+  }
+};
+
+const updatePurchaseLine = (id: number, patch: Partial<PurchaseDraftLine>) => {
+  setPurchaseLines((current) =>
+    current.map((line) => (line.id === id ? { ...line, ...patch } : line))
+  );
+};
+
+const changePurchaseLineProduct = (line: PurchaseDraftLine, productId: number) => {
+  const reset = { ...createPurchaseLine(productId), id: line.id };
+  setPurchaseLines((current) => current.map((item) =>
+    item.id === line.id
+      ? reset
+      : item
+  ));
+};
+
+const updateReturnLine = (id: number, patch: Partial<ReturnDraftLine>) => {
+  setReturnLines((current) =>
+    current.map((line) => (line.id === id ? { ...line, ...patch } : line))
+  );
+};
+
+const purchaseSupplierStateCode = suppliers.find(
+  (supplier) => supplier.id === supplierId
+)?.stateCode;
+const purchaseSameState = Boolean(
+  purchaseSupplierStateCode && settings?.stateCode === purchaseSupplierStateCode
+);
+const purchaseSummary = purchaseLines.reduce((summary, line) => {
+  const amounts = getDraftPurchaseAmounts(line, purchaseSameState);
+  return {
+    subtotalPaise: summary.subtotalPaise + amounts.subtotalPaise,
+    taxPaise: summary.taxPaise + amounts.taxPaise,
+    totalPaise: summary.totalPaise + amounts.totalPaise,
+  };
+}, { subtotalPaise: 0, taxPaise: 0, totalPaise: 0 });
   // Load suppliers, recent purchases and store settings when the screen opens.
   useEffect(() => {
     void loadAll();
@@ -149,47 +254,53 @@ const loadSupplierReturns = async () => {
   }, []);
 
   useEffect(() => {
-    const requestId = ++returnSearchRequest.current;
-    const query = returnProductSearch.trim();
-    if (!query || returnProduct) {
-      setReturnProductResults([]);
-      return;
-    }
-
-    const timer = window.setTimeout(async () => {
-      try {
-        const found = unwrap(await api.products.list(query));
-        if (requestId === returnSearchRequest.current) {
-          setReturnProductResults(found.slice(0, 20));
-        }
-      } catch (e) {
-        if (requestId === returnSearchRequest.current) {
-          setError((e as Error).message);
-        }
-      }
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [returnProductSearch, returnProduct]);
+    void loadReturnSupplierData(returnSupplierId);
+  }, [returnSupplierId]);
 
   const handleRecordSupplierReturn = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setMessage(null);
 
-    if (!returnSupplierId || !returnProduct || !returnBatchId) {
-      setError('Select a supplier, product and batch for the return.');
+    if (!returnSupplierId || returnLines.length === 0) {
+      setError('Select a supplier and at least one product batch for the return.');
       return;
     }
 
-    const batch = returnProduct.batches.find((item) => item.id === returnBatchId);
-    const quantity = Number(returnQty);
-    if (
-      !batch ||
-      !Number.isFinite(quantity) ||
-      quantity <= 0 ||
-      quantity > batch.stockQty
-    ) {
-      setError('Return quantity must be greater than zero and no more than the selected batch stock.');
+    const lines: Array<{
+      productId: number;
+      purchaseItemId: number;
+      batchId: number;
+      returnedQty: number;
+    }> = [];
+    for (const line of returnLines) {
+      const eligible = returnableItems.find(
+        (item) => item.purchaseItemId === line.purchaseItemId
+      );
+      const quantity = Number(line.returnedQty);
+      if (
+        !line.productId ||
+        !eligible ||
+        eligible.productId !== line.productId ||
+        !Number.isFinite(quantity) ||
+        quantity <= 0 ||
+        Math.round(quantity * 1000) / 1000 !== quantity ||
+        quantity > eligible.remainingQty ||
+        quantity > eligible.availableQty
+      ) {
+        setError('Each return line must have a valid source purchase and a quantity within the eligible and available stock.');
+        return;
+      }
+      lines.push({
+        productId: line.productId,
+        purchaseItemId: line.purchaseItemId,
+        batchId: eligible.batchId,
+        returnedQty: quantity,
+      });
+    }
+
+    if (new Set(lines.map((line) => line.purchaseItemId)).size !== lines.length) {
+      setError('Select each original purchase batch only once.');
       return;
     }
 
@@ -199,21 +310,17 @@ const loadSupplierReturns = async () => {
         supplierId: returnSupplierId,
         supplierCreditNoteNumber: returnCreditNote.trim() || null,
         notes: returnNotes.trim() || null,
-        lines: [{
-          productId: returnProduct.id,
-          batchId: returnBatchId,
-          returnedQty: quantity,
-        }],
+        lines,
       }));
 
-      setMessage(`Recorded supplier return ${created.returnNumber}. Batch stock was deducted.`);
-      setReturnProduct(null);
-      setReturnProductSearch('');
-      setReturnBatchId(0);
-      setReturnQty('');
+      setMessage(`Recorded supplier return ${created.returnNumber}. Original batch stock was deducted.`);
+      setReturnLines([createReturnLine()]);
       setReturnCreditNote('');
       setReturnNotes('');
-      await loadSupplierReturns();
+      await Promise.all([
+        loadSupplierReturns(),
+        loadReturnSupplierData(returnSupplierId),
+      ]);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -226,17 +333,22 @@ const loadSupplierReturns = async () => {
     setError(null);
     setMessage(null);
 
-    if (!supplierId || !productId || supplierProducts.length === 0) {
+    if (!supplierId || supplierProducts.length === 0 || purchaseLines.length === 0) {
       setError('Select a supplier with at least one linked product.');
       return;
     }
 
-    if (!canProceedWithPurchasePricing(
-      purRateRupees,
-      sellRupees,
-      purchasePriceWarningAcknowledged
-    )) {
-      setError('Acknowledge the purchase-rate warning before saving.');
+    if (purchaseLines.some((line) => !line.productId || !line.billedQty || !line.purchaseRate || !line.mrp || !line.sellingPrice)) {
+      setError('Complete the product, billed quantity, purchase rate, MRP and selling price for every line.');
+      return;
+    }
+
+    if (purchaseLines.some((line) => !canProceedWithPurchasePricing(
+      line.purchaseRate,
+      line.sellingPrice,
+      line.warningAcknowledged
+    ))) {
+      setError('Acknowledge the purchase-rate warning on every affected line before saving.');
       return;
     }
 
@@ -246,20 +358,19 @@ const loadSupplierReturns = async () => {
           supplierId,
           invoiceDate,
           supplierInvoiceNumber: supplierInvoiceNumber.trim() || null,
-          lines: [
-            {
-              productId,
-              batchCode,
-              supplierBatchNumber: supplierBatchNumber.trim() || null,
-              mrpPaise: rupeesToPaise(Number(mrpRupees) || 0),
-              purchaseRatePaise: rupeesToPaise(Number(purRateRupees) || 0),
-              sellingPricePaise: rupeesToPaise(Number(sellRupees) || 0),
-              billedQty: Number(billedQty) || 0,
-              freeQty: Number(freeQty) || 0,
-              gstRatePercent: Number(gstRate) || 0,
-              taxInclusive: true,
-            },
-          ],
+          lines: purchaseLines.map((line) => ({
+            productId: line.productId,
+            batchCode: '',
+            supplierBatchNumber: line.supplierBatchNumber.trim() || null,
+            mrpPaise: rupeesToPaise(Number(line.mrp) || 0),
+            purchaseRatePaise: rupeesToPaise(Number(line.purchaseRate) || 0),
+            sellingPricePaise: rupeesToPaise(Number(line.sellingPrice) || 0),
+            billedQty: Number(line.billedQty) || 0,
+            freeQty: Number(line.freeQty) || 0,
+            gstRatePercent: Number(line.gstRate) || 0,
+            taxInclusive: line.taxInclusive,
+            expiryDate: line.expiryDate || null,
+          })),
         })
       );
 
@@ -268,13 +379,7 @@ const loadSupplierReturns = async () => {
       );
 
       setSupplierInvoiceNumber('');
-      setSupplierBatchNumber('');
-      setMrpRupees('');
-      setPurRateRupees('');
-      setSellRupees('');
-      setBilledQty('');
-      setFreeQty('0');
-      setPurchasePriceWarningAcknowledged(false);
+      setPurchaseLines([createPurchaseLine(supplierProducts[0]?.productId ?? 0)]);
       await loadAll();
     } catch (e) {
       setError((e as Error).message);
@@ -327,6 +432,44 @@ const loadSupplierReturns = async () => {
 
   const handlePrintInvoice = () => {
     window.print();
+  };
+
+  const handleDeletePurchase = async (purchase: PurchaseRecord) => {
+    const confirmed = window.confirm(
+      `Reverse purchase "${purchase.purchaseNumber}" from ${purchase.supplierName}?\n\nThe purchase and its history will be preserved. Only purchases with untouched stock can be reversed.`
+    );
+    if (!confirmed) return;
+    setError(null);
+    setMessage(null);
+    try {
+      unwrap(await api.purchases.delete(purchase.id));
+      setPurchases((current) => current.map((item) =>
+        item.id === purchase.id ? { ...item, isReversed: true } : item
+      ));
+      setMessage(`Purchase ${purchase.purchaseNumber} reversed successfully. Its history was preserved.`);
+      await loadAll();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const handleDeleteSupplierReturn = async (record: SupplierReturnRecord) => {
+    const confirmed = window.confirm(
+      `Reverse supplier return "${record.returnNumber}" for ${record.supplierName}?\n\nThe return and its history will be preserved. Reversal is only allowed when no later stock or sales activity exists.`
+    );
+    if (!confirmed) return;
+    setError(null);
+    setMessage(null);
+    try {
+      unwrap(await api.supplierReturns.delete(record.id));
+      setSupplierReturns((current) => current.map((item) =>
+        item.id === record.id ? { ...item, isReversed: true } : item
+      ));
+      setMessage(`Supplier return ${record.returnNumber} reversed successfully. Its history was preserved.`);
+      await loadSupplierReturns();
+    } catch (e) {
+      setError((e as Error).message);
+    }
   };
 
   return (
@@ -390,7 +533,7 @@ const loadSupplierReturns = async () => {
           New Purchase Entry
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
             <label className="block font-medium mb-1">Supplier</label>
             <select
@@ -432,173 +575,227 @@ const loadSupplierReturns = async () => {
             />
           </div>
 
-          <div>
-            <label className="block font-medium mb-1">Product</label>
-            <select
-              aria-label="Product"
-              value={productId}
-              onChange={(e) => {
-                const id = Number(e.target.value);
-                setProductId(id);
-                resetPurchaseLineEntry();
-              }}
-              disabled={supplierProducts.length === 0}
-              className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white disabled:bg-slate-100"
-            >
-              {supplierProducts.length === 0 ? (
-                <option value={0}>No linked products</option>
-              ) : (
-                supplierProducts.map((p) => (
-                  <option key={p.productId} value={p.productId}>
-                    {p.productName} ({p.sku})
-                  </option>
-                ))
-              )}
-            </select>
-
-            {supplierProducts.length === 0 && supplierId !== 0 && (
-              <p className="text-amber-700 mt-1">
-                Link products to this supplier in Supplier Management first.
-              </p>
-            )}
-          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 tabular-nums">
-          <div>
-            <label className="block font-medium mb-1">Internal Batch</label>
-            <input
-              value="Auto B-XX"
-              readOnly
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-slate-50 font-mono"
-            />
-          </div>
+        {supplierProducts.length === 0 && supplierId !== 0 ? (
+          <p className="text-amber-700">
+            Link products to this supplier in Supplier Management first.
+          </p>
+        ) : (
+          purchaseLines.map((line, index) => {
+            const amounts = getDraftPurchaseAmounts(line, purchaseSameState);
+            const warning = purchasePriceWarningRequired(
+              line.purchaseRate,
+              line.sellingPrice
+            );
+            return (
+              <section key={line.id} className="rounded-lg border border-slate-200 p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold">Purchase line {index + 1}</h3>
+                  <button
+                    type="button"
+                    aria-label={`Remove purchase line ${index + 1}`}
+                    disabled={purchaseLines.length === 1}
+                    onClick={() => setPurchaseLines((current) =>
+                      current.filter((item) => item.id !== line.id)
+                    )}
+                    className="px-2 py-1 rounded border border-red-200 text-red-700 disabled:opacity-40"
+                  >
+                    Remove
+                  </button>
+                </div>
 
-          <div>
-            <label className="block font-medium mb-1">Supplier Batch No.</label>
-            <input
-              value={supplierBatchNumber}
-              onChange={(e) => setSupplierBatchNumber(e.target.value)}
-              placeholder="Optional"
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 tabular-nums">
+                  <div>
+                    <label className="block font-medium mb-1">Product</label>
+                    <select
+                      aria-label={`Product ${index + 1}`}
+                      required
+                      value={line.productId}
+                      onChange={(e) => changePurchaseLineProduct(line, Number(e.target.value))}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    >
+                      <option value={0}>Select product</option>
+                      {supplierProducts.map((product) => (
+                        <option key={product.productId} value={product.productId}>
+                          {product.productName} ({product.sku})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Supplier Batch No.</label>
+                    <input
+                      aria-label={`Supplier batch number ${index + 1}`}
+                      maxLength={100}
+                      value={line.supplierBatchNumber}
+                      onChange={(e) => updatePurchaseLine(line.id, { supplierBatchNumber: e.target.value })}
+                      placeholder="Optional"
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Billed Qty</label>
+                    <input
+                      aria-label={`Billed quantity ${index + 1}`}
+                      type="number"
+                      step="0.001"
+                      min="0.001"
+                      required
+                      value={line.billedQty}
+                      placeholder="Enter billed quantity"
+                      onChange={(e) => updatePurchaseLine(line.id, { billedQty: e.target.value })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Free Qty</label>
+                    <input
+                      aria-label={`Free quantity ${index + 1}`}
+                      type="number"
+                      step="0.001"
+                      min="0"
+                      value={line.freeQty}
+                      onChange={(e) => updatePurchaseLine(line.id, { freeQty: e.target.value })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Pur Rate ₹</label>
+                    <input
+                      aria-label={`Purchase rate ${index + 1}`}
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={line.purchaseRate}
+                      placeholder="Enter purchase rate"
+                      onChange={(e) => updatePurchaseLine(line.id, {
+                        purchaseRate: e.target.value,
+                        warningAcknowledged: false,
+                      })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">MRP ₹</label>
+                    <input
+                      aria-label={`MRP ${index + 1}`}
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={line.mrp}
+                      placeholder="Enter MRP"
+                      onChange={(e) => updatePurchaseLine(line.id, { mrp: e.target.value })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Sell Price ₹</label>
+                    <input
+                      aria-label={`Selling price ${index + 1}`}
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required
+                      value={line.sellingPrice}
+                      placeholder="Enter selling price"
+                      onChange={(e) => updatePurchaseLine(line.id, {
+                        sellingPrice: e.target.value,
+                        warningAcknowledged: false,
+                      })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">GST %</label>
+                    <select
+                      aria-label={`GST rate ${index + 1}`}
+                      value={line.gstRate}
+                      onChange={(e) => updatePurchaseLine(line.id, { gstRate: e.target.value })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    >
+                      {[0, 5, 12, 18, 28, 40].map((rate) => (
+                        <option key={rate} value={rate}>{rate}%</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Tax treatment</label>
+                    <select
+                      aria-label={`Tax treatment ${index + 1}`}
+                      value={line.taxInclusive ? 'inclusive' : 'exclusive'}
+                      onChange={(e) => updatePurchaseLine(line.id, {
+                        taxInclusive: e.target.value === 'inclusive',
+                      })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    >
+                      <option value="inclusive">GST inclusive</option>
+                      <option value="exclusive">GST exclusive</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Expiry date</label>
+                    <input
+                      aria-label={`Expiry date ${index + 1}`}
+                      type="date"
+                      value={line.expiryDate}
+                      onChange={(e) => updatePurchaseLine(line.id, { expiryDate: e.target.value })}
+                      className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                  <div className="self-end text-slate-600">
+                    New internal batch is assigned on save.
+                  </div>
+                </div>
 
-          <div>
-            <label className="block font-medium mb-1">Billed Qty</label>
-            <input
-              aria-label="Billed quantity"
-              type="number"
-              step="0.001"
-              min="0.001"
-              required
-              value={billedQty}
-              placeholder="Enter billed quantity"
-              onChange={(e) => setBilledQty(e.target.value)}
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
+                {warning && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800">
+                    <p>Warning: purchase rate is higher than selling price. Verify this line before proceeding.</p>
+                    <label className="mt-2 inline-flex items-center gap-2 font-medium">
+                      <input
+                        type="checkbox"
+                        checked={line.warningAcknowledged}
+                        onChange={(e) => updatePurchaseLine(line.id, {
+                          warningAcknowledged: e.target.checked,
+                        })}
+                      />
+                      I have reviewed this line's prices and want to continue.
+                    </label>
+                  </div>
+                )}
+                <p className="text-right text-slate-600">
+                  Line total: <strong>{formatInrFromPaise(amounts.totalPaise)}</strong>
+                </p>
+              </section>
+            );
+          })
+        )}
 
-          <div>
-            <label className="block font-medium mb-1">Free Qty</label>
-            <input
-              aria-label="Free quantity"
-              type="number"
-              step="0.001"
-              min="0"
-              value={freeQty}
-              onChange={(e) => setFreeQty(e.target.value)}
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
-
-          <div>
-            <label className="block font-medium mb-1">Pur Rate ₹</label>
-            <input
-              type="number"
-              step="0.01"
-              min="0.01"
-              required
-              value={purRateRupees}
-              placeholder="Enter purchase rate"
-              onChange={(e) => {
-                setPurRateRupees(e.target.value);
-                setPurchasePriceWarningAcknowledged(false);
-              }}
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
-
-          <div>
-            <label className="block font-medium mb-1">MRP ₹</label>
-            <input
-              type="number"
-              step="0.01"
-              min="0.01"
-              required
-              value={mrpRupees}
-              placeholder="Enter MRP"
-              onChange={(e) => setMrpRupees(e.target.value)}
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
-
-          <div>
-            <label className="block font-medium mb-1">Sell Price ₹</label>
-            <input
-              type="number"
-              step="0.01"
-              min="0.01"
-              required
-              value={sellRupees}
-              placeholder="Enter selling price"
-              onChange={(e) => {
-                setSellRupees(e.target.value);
-                setPurchasePriceWarningAcknowledged(false);
-              }}
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
-
-          <div>
-            <label className="block font-medium mb-1">GST %</label>
-            <select
-              value={gstRate}
-              onChange={(e) => setGstRate(e.target.value)}
-              className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white"
-            >
-              {[0, 5, 12, 18, 28, 40].map((r) => (
-                <option key={r} value={r}>
-                  {r}%
-                </option>
-              ))}
-            </select>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-3">
+          <button
+            type="button"
+            disabled={!supplierId || supplierProducts.length === 0}
+            onClick={() => setPurchaseLines((current) => [
+              ...current,
+              createPurchaseLine(supplierProducts[0]?.productId ?? 0),
+            ])}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 disabled:opacity-50"
+          >
+            <Plus className="w-4 h-4" /> Add Product
+          </button>
+          <div className="text-right space-y-1">
+            <p>Subtotal: <strong>{formatInrFromPaise(purchaseSummary.subtotalPaise)}</strong></p>
+            <p>GST: <strong>{formatInrFromPaise(purchaseSummary.taxPaise)}</strong></p>
+            <p className="text-sm">Purchase total: <strong>{formatInrFromPaise(purchaseSummary.totalPaise)}</strong></p>
           </div>
         </div>
-
-        {purchasePriceWarning && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-amber-800">
-            <p>
-              Warning: purchase rate is higher than selling price. Verify the
-              prices before proceeding.
-            </p>
-            <label className="mt-2 inline-flex items-center gap-2 font-medium">
-              <input
-                type="checkbox"
-                checked={purchasePriceWarningAcknowledged}
-                onChange={(e) =>
-                  setPurchasePriceWarningAcknowledged(e.target.checked)
-                }
-              />
-              I have reviewed these prices and want to continue.
-            </label>
-            </div>
-          )}
 
         <div className="flex justify-end pt-1">
           <button
             type="submit"
-            disabled={!supplierId || !productId || supplierProducts.length === 0}
+            disabled={!supplierId || supplierProducts.length === 0 || purchaseLines.length === 0}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold"
           >
             <Plus className="w-4 h-4" /> Save Purchase Bill
@@ -631,6 +828,9 @@ const loadSupplierReturns = async () => {
                 <tr key={p.id}>
                   <td className="py-2 pr-3 font-mono font-semibold">
                     {p.purchaseNumber}
+                    {p.isReversed && (
+                      <span className="block font-sans text-[10px] font-semibold text-amber-700">REVERSED</span>
+                    )}
                   </td>
                   <td className="py-2 pr-3">
                     {p.supplierInvoiceNumber || '—'}
@@ -649,15 +849,26 @@ const loadSupplierReturns = async () => {
                     {formatInrFromPaise(p.totalPaise)}
                   </td>
                   <td className="py-2 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleViewInvoice(p.id)}
-                      disabled={loadingInvoice}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      View
-                    </button>
+                    <div className="inline-flex justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleViewInvoice(p.id)}
+                        disabled={loadingInvoice}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        View
+                      </button>
+                      {!p.isReversed && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeletePurchase(p)}
+                          className="px-2.5 py-1.5 rounded-md border border-red-300 text-red-700 hover:bg-red-50"
+                        >
+                          Reverse
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -682,8 +893,8 @@ const loadSupplierReturns = async () => {
           </p>
         </div>
 
-        <form onSubmit={handleRecordSupplierReturn} className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div>
+        <form onSubmit={handleRecordSupplierReturn} className="space-y-3 text-xs">
+          <div className="max-w-sm">
             <label className="block font-medium mb-1">Return supplier</label>
             <select
               aria-label="Return supplier"
@@ -699,108 +910,179 @@ const loadSupplierReturns = async () => {
             </select>
           </div>
 
-          <div className="md:col-span-2 relative">
-            <label className="block font-medium mb-1">Return product</label>
-            <input
-              aria-label="Return product search"
-              value={returnProductSearch}
-              onChange={(e) => {
-                setReturnProductSearch(e.target.value);
-                setReturnProduct(null);
-                setReturnBatchId(0);
-              }}
-              placeholder="Search product name, SKU or barcode"
-              className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
-            />
-            {returnProductResults.length > 0 && (
-              <div className="absolute z-10 mt-1 w-full max-h-48 overflow-y-auto rounded-lg border bg-white shadow-lg">
-                {returnProductResults.map((product) => (
+          {returnLines.map((line, index) => {
+            const batchesForProduct = returnableItems.filter(
+              (item) => item.productId === line.productId && item.remainingQty > 0
+            );
+            const selectedSource = returnableItems.find(
+              (item) => item.purchaseItemId === line.purchaseItemId
+            );
+            const quantity = Number(line.returnedQty) || 0;
+            const lineTotalPaise = selectedSource
+              ? Math.round(quantity * selectedSource.purchaseRatePaise)
+              : 0;
+
+            return (
+              <section key={line.id} className="rounded-lg border border-slate-200 p-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-bold">Return line {index + 1}</h3>
                   <button
-                    key={product.id}
                     type="button"
-                    onClick={() => {
-                      setReturnProduct(product);
-                      setReturnProductSearch(`${product.name} (${product.sku || ''})`);
-                      setReturnBatchId(0);
-                      setReturnQty('');
-                    }}
-                    className="block w-full text-left px-3 py-2 hover:bg-emerald-50"
+                    aria-label={`Remove return line ${index + 1}`}
+                    disabled={returnLines.length === 1}
+                    onClick={() => setReturnLines((current) =>
+                      current.filter((item) => item.id !== line.id)
+                    )}
+                    className="px-2 py-1 rounded border border-red-200 text-red-700 disabled:opacity-40"
                   >
-                    {product.name} ({product.sku || 'No SKU'})
+                    Remove
                   </button>
-                ))}
-              </div>
-            )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                  <div>
+                    <label className="block font-medium mb-1">Supplier product</label>
+                    <select
+                      aria-label={`Return product ${index + 1}`}
+                      required
+                      value={line.productId}
+                      disabled={!returnSupplierId}
+                      onChange={(e) => updateReturnLine(line.id, {
+                        productId: Number(e.target.value),
+                        purchaseItemId: 0,
+                        returnedQty: '',
+                      })}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                    >
+                      <option value={0}>Select linked product</option>
+                      {returnSupplierProducts.map((product) => (
+                        <option key={product.productId} value={product.productId}>
+                          {product.productName} ({product.sku})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block font-medium mb-1">Original purchase and batch</label>
+                    <select
+                      aria-label={`Original purchase batch ${index + 1}`}
+                      required
+                      value={line.purchaseItemId}
+                      disabled={!line.productId}
+                      onChange={(e) => updateReturnLine(line.id, {
+                        purchaseItemId: Number(e.target.value),
+                        returnedQty: '',
+                      })}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
+                    >
+                      <option value={0}>Select original purchase batch</option>
+                      {batchesForProduct.map((item) => (
+                        <option key={item.purchaseItemId} value={item.purchaseItemId}>
+                          {item.purchaseNumbers} · {item.batchCode} · remaining {item.remainingQty} · stock {item.availableQty}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Return quantity</label>
+                    <input
+                      aria-label={`Return quantity ${index + 1}`}
+                      type="number"
+                      min="0.001"
+                      step="0.001"
+                      max={selectedSource
+                        ? Math.min(selectedSource.remainingQty, selectedSource.availableQty)
+                        : undefined}
+                      required
+                      value={line.returnedQty}
+                      onChange={(e) => updateReturnLine(line.id, { returnedQty: e.target.value })}
+                      className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+                    />
+                  </div>
+                </div>
+
+                {selectedSource ? (
+                  <>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-2 rounded bg-slate-50 p-2 text-slate-600">
+                      <p>Original purchase: {selectedSource.purchaseNumbers}</p>
+                      <p>Purchase date: {selectedSource.purchaseDates}</p>
+                      <p>Supplier batch: {selectedSource.supplierBatchNumber || '—'}</p>
+                      <p>Internal batch: {selectedSource.batchCode}</p>
+                      <p>Purchased: {selectedSource.purchasedQty} {selectedSource.unit}</p>
+                      <p>Previously returned: {selectedSource.previouslyReturnedQty} {selectedSource.unit}</p>
+                      <p>Eligible remaining: {selectedSource.remainingQty} {selectedSource.unit}</p>
+                      <p>Currently available: {selectedSource.availableQty} {selectedSource.unit}</p>
+                      <p className="col-span-2 md:col-span-4 text-right font-semibold">
+                        Estimated return value: {formatInrFromPaise(lineTotalPaise)}
+                      </p>
+                    </div>
+                    {Boolean(selectedSource.unattributedReturnedQty) && (
+                      <p className="text-amber-700">
+                        {selectedSource.unattributedReturnedQty} {selectedSource.unit} of prior returns lack a purchase-item link; remaining quantity is conservatively limited.
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  line.productId > 0 && batchesForProduct.length === 0 && (
+                    <p className="text-amber-700">
+                      {returnableItems.some((item) =>
+                        item.productId === line.productId && Boolean(item.unattributedReturnedQty)
+                      )
+                        ? 'Prior returns for this product lack a purchase-item link, so no additional return quantity can be safely allocated.'
+                        : 'No eligible unreturned purchase batches are available for this product.'}
+                    </p>
+                  )
+                )}
+              </section>
+            );
+          })}
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              disabled={!returnSupplierId || returnSupplierProducts.length === 0}
+              onClick={() => setReturnLines((current) => [...current, createReturnLine()])}
+              className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4" /> Add Return Product
+            </button>
+            <div className="text-right font-semibold">
+              Return lines: {returnLines.length}
+            </div>
           </div>
 
-          {returnProduct && (
-            <>
-              <div>
-                <label className="block font-medium mb-1">Return batch</label>
-                <select
-                  aria-label="Return batch"
-                  required
-                  value={returnBatchId}
-                  onChange={(e) => setReturnBatchId(Number(e.target.value))}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white"
-                >
-                  <option value={0}>Select stocked batch</option>
-                  {returnProduct.batches.filter((batch) => batch.stockQty > 0).map((batch) => (
-                    <option key={batch.id} value={batch.id}>
-                      {batch.batchCode} — {batch.stockQty} {returnProduct.unit}
-                    </option>
-                  ))}
-                </select>
-              </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium mb-1">Supplier credit note number</label>
+              <input
+                aria-label="Supplier credit note number"
+                maxLength={100}
+                value={returnCreditNote}
+                onChange={(e) => setReturnCreditNote(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Return notes</label>
+              <input
+                aria-label="Supplier return notes"
+                maxLength={500}
+                value={returnNotes}
+                onChange={(e) => setReturnNotes(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
+              />
+            </div>
+          </div>
 
-              <div>
-                <label className="block font-medium mb-1">Return quantity</label>
-                <input
-                  aria-label="Return quantity"
-                  type="number"
-                  min="0.001"
-                  step="0.001"
-                  max={returnProduct.batches.find((batch) => batch.id === returnBatchId)?.stockQty}
-                  required
-                  value={returnQty}
-                  onChange={(e) => setReturnQty(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
-
-              <div>
-                <label className="block font-medium mb-1">Supplier credit note number</label>
-                <input
-                  aria-label="Supplier credit note number"
-                  maxLength={100}
-                  value={returnCreditNote}
-                  onChange={(e) => setReturnCreditNote(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block font-medium mb-1">Return notes</label>
-                <input
-                  aria-label="Supplier return notes"
-                  maxLength={500}
-                  value={returnNotes}
-                  onChange={(e) => setReturnNotes(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300"
-                />
-              </div>
-
-              <div className="md:col-span-3 flex justify-end">
-                <button
-                  type="submit"
-                  disabled={savingReturn || !returnSupplierId || !returnBatchId}
-                  className="px-4 py-2 rounded-lg bg-amber-600 text-white font-semibold disabled:opacity-50"
-                >
-                  {savingReturn ? 'Recording Return...' : 'Record Supplier Return'}
-                </button>
-              </div>
-            </>
-          )}
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingReturn || !returnSupplierId || returnLines.length === 0}
+              className="px-4 py-2 rounded-lg bg-amber-600 text-white font-semibold disabled:opacity-50"
+            >
+              {savingReturn ? 'Recording Return...' : 'Record Supplier Return'}
+            </button>
+          </div>
         </form>
 
         <div className="overflow-x-auto">
@@ -811,7 +1093,8 @@ const loadSupplierReturns = async () => {
                 <th className="py-2 pr-3">Supplier / Credit Note</th>
                 <th className="py-2 pr-3">Product / Batch</th>
                 <th className="py-2 pr-3 text-right">Qty</th>
-                <th className="py-2 text-right">Return Cost</th>
+                <th className="py-2 pr-3 text-right">Return Cost</th>
+                <th className="py-2 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -819,6 +1102,9 @@ const loadSupplierReturns = async () => {
                 <tr key={`${record.id}-${line.id}`}>
                   <td className="py-2 pr-3">
                     <span className="font-mono font-semibold">{record.returnNumber}</span>
+                    {record.isReversed && (
+                      <span className="block text-[10px] font-semibold text-amber-700">REVERSED</span>
+                    )}
                     <span className="block text-slate-500">{record.createdAt.slice(0, 10)}</span>
                   </td>
                   <td className="py-2 pr-3">
@@ -830,11 +1116,22 @@ const loadSupplierReturns = async () => {
                     <span className="block text-slate-500">{line.batchCode}</span>
                   </td>
                   <td className="py-2 pr-3 text-right">{line.returnedQty}</td>
-                  <td className="py-2 text-right font-semibold">{formatInrFromPaise(line.lineTotalPaise)}</td>
+                  <td className="py-2 pr-3 text-right font-semibold">{formatInrFromPaise(line.lineTotalPaise)}</td>
+                  <td className="py-2 text-right">
+                    {!record.isReversed && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteSupplierReturn(record)}
+                        className="px-2.5 py-1.5 rounded-md border border-red-300 text-red-700 hover:bg-red-50"
+                      >
+                        Reverse
+                      </button>
+                    )}
+                  </td>
                 </tr>
               )))}
               {supplierReturns.length === 0 && (
-                <tr><td colSpan={5} className="py-5 text-center text-slate-400">No supplier returns recorded.</td></tr>
+                <tr><td colSpan={6} className="py-5 text-center text-slate-400">No supplier returns recorded.</td></tr>
               )}
             </tbody>
           </table>
@@ -871,6 +1168,9 @@ const loadSupplierReturns = async () => {
                 <h2 className="text-lg font-bold mt-4">
                   PURCHASE INVOICE
                 </h2>
+                {selectedPurchase.isReversed && (
+                  <p className="mt-2 font-bold text-amber-700">REVERSED — HISTORICAL RECORD</p>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-6 mb-6 text-sm">
@@ -909,13 +1209,14 @@ const loadSupplierReturns = async () => {
                         onChange={(e) => setSupplierInvoiceEdit(e.target.value)}
                         placeholder="Enter invoice number"
                         maxLength={100}
+                        disabled={selectedPurchase.isReversed}
                         className="border border-slate-300 rounded px-2 py-1 w-48 text-sm"
                       />
 
                       <button
                         type="button"
                         onClick={handleSaveSupplierInvoice}
-                        disabled={savingSupplierInvoice}
+                        disabled={savingSupplierInvoice || selectedPurchase.isReversed}
                         className="bg-blue-600 text-white px-3 py-1 rounded disabled:opacity-50"
                       >
                         {savingSupplierInvoice ? 'Saving...' : 'Save'}

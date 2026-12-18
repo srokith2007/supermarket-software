@@ -3,7 +3,6 @@ import { app, BrowserWindow, dialog } from 'electron';
 import path from 'path';
 import { closeDb, getDb } from './db/connection';
 import { runMigrations } from './db/migrations';
-import { runSeed } from './db/seed';
 import { registerIpcHandlers } from './ipc';
 import { writeLog } from './services/logService';
 
@@ -124,7 +123,6 @@ app.whenReady().then(async () => {
     return;
   }
 
-  runSeed(db);
   registerIpcHandlers();
   createMainWindow();
 
@@ -133,6 +131,22 @@ app.whenReady().then(async () => {
       createMainWindow();
     }
   });
+}).catch(async (error: unknown) => {
+  writeLog('ERROR', 'Application startup failed', error);
+  try {
+    closeDb();
+  } catch (closeError) {
+    writeLog('ERROR', 'Database close failed after startup error', closeError);
+  }
+  await dialog.showMessageBox({
+    type: 'error',
+    title: 'Chennai Supermarket POS could not start',
+    message: 'The application could not safely initialize its database.',
+    detail: 'No database reset or automatic restore was performed. Check the application logs or contact support before trying again.',
+    buttons: ['OK'],
+    noLink: true,
+  });
+  app.quit();
 });
 
 app.on('window-all-closed', () => {

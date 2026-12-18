@@ -15,13 +15,19 @@ function stripCosts(value: unknown): unknown {
 export async function guard(channel: IpcChannel, run: () => unknown): Promise<unknown> {
   // Public channels must not count as activity, or status polling would defeat the idle lock.
   if (CHANNEL_ACCESS[channel] === 'PUBLIC') return run();
-  const user = getCurrentUser();
+  const user = getCurrentUser(false);
   if (!canAccess(channel, user?.role ?? null)) {
     return wrapIpc(() => {
       throw new AppError(user ? 'FORBIDDEN' : 'AUTH_REQUIRED',
         user ? 'Owner access is required.' : 'Please sign in to continue.');
     });
   }
+  const activeUser = getCurrentUser();
+  if (!activeUser) {
+    return wrapIpc(() => {
+      throw new AppError('AUTH_REQUIRED', 'Please sign in to continue.');
+    });
+  }
   const result = await run();
-  return user?.role === 'EMPLOYEE' ? stripCosts(result) : result;
+  return activeUser.role === 'EMPLOYEE' ? stripCosts(result) : result;
 }

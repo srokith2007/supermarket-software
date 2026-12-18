@@ -6,14 +6,22 @@ import { formatInrFromPaise, rupeesToPaise } from '../../../electron/services/mo
 import type {
   Product,
   ProductBarcodeDraft,
+  ProductImportPreview,
   StockReason,
 } from '@shared/types';
 
-export const ProductsStock: React.FC = () => {
+interface ProductsStockProps {
+  initialBarcode?: string | null;
+}
+
+export const ProductsStock: React.FC<ProductsStockProps> = ({ initialBarcode }) => {
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [showImport, setShowImport] = useState(false);
+  const [importPreview, setImportPreview] = useState<ProductImportPreview | null>(null);
+  const [importing, setImporting] = useState(false);
 
   const searchRequestRef = useRef(0);
 
@@ -111,6 +119,36 @@ export const ProductsStock: React.FC = () => {
       if (requestId === searchRequestRef.current) {
         setErrMsg((e as Error).message);
       }
+    }
+  };
+
+  const handleImportPreview = async () => {
+    setErrMsg(null);
+    setMsg(null);
+    try {
+      const preview = unwrap(await api.products.importPreview());
+      setImportPreview(preview);
+      setShowImport(true);
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importPreview) return;
+    setImporting(true);
+    setErrMsg(null);
+    setMsg(null);
+    try {
+      const result = unwrap(await api.products.importCommit(importPreview.token));
+      setShowImport(false);
+      setImportPreview(null);
+      setMsg(`Import complete: ${result.imported} imported, ${result.rejected} rejected.`);
+      await load();
+    } catch (e) {
+      setErrMsg((e as Error).message);
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -329,6 +367,34 @@ export const ProductsStock: React.FC = () => {
     setErrMsg(null);
     setMsg(`Resumed barcode draft ${draft.barcode}.`);
   };
+  const restoreDraftRef = useRef(restoreDraft);
+  restoreDraftRef.current = restoreDraft;
+
+  useEffect(() => {
+    if (!initialBarcode) return;
+    let active = true;
+    setShowAddProduct(true);
+    void api.products.ensureBarcodeDraft(initialBarcode)
+      .then((result) => {
+        if (!active) return;
+        const draft = unwrap(result);
+        if (Array.isArray(draft)) {
+          throw new Error('Unable to prepare the scanned barcode draft.');
+        }
+        if ('status' in draft) {
+          restoreDraftRef.current(draft);
+        } else {
+          setExistingBarcodeProduct(draft);
+          setBarcode(initialBarcode);
+        }
+      })
+      .catch((e) => {
+        if (active) setErrMsg((e as Error).message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [initialBarcode]);
 
   const closeAddProduct = async () => {
     try {
@@ -604,14 +670,6 @@ export const ProductsStock: React.FC = () => {
           expiryDate: batch.expiryDate || null,
         };
       });
-      console.log('EDIT PRODUCT DEBUG', {
-  id: editTarget.id,
-  sku: editSku,
-  barcode: editBarcode,
-  shortCode: editShortCode,
-  batchUpdates,
-  newBatches: batchesToCreate,
-});
       // Save product details and existing batch price updates
       unwrap(
         await api.products.save({
@@ -736,6 +794,13 @@ export const ProductsStock: React.FC = () => {
           />
           <button
             type="button"
+            onClick={() => void handleImportPreview()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-semibold"
+          >
+            Import Products
+          </button>
+          <button
+            type="button"
             onClick={() => openAddExistingBatch()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-700 text-emerald-800 hover:bg-emerald-50 text-xs font-semibold"
           >
@@ -821,7 +886,7 @@ export const ProductsStock: React.FC = () => {
                 </td>
 
                 <td className="py-3 px-3 space-y-1">
-                  {p.batches.map((b) => (
+                  {p.batches.filter((b) => b.stockQty > 0).map((b) => (
                     <div
                       key={b.id}
                       className="inline-flex items-center gap-1.5 mr-2 px-2 py-0.5 rounded bg-slate-100 text-[11px]"
@@ -1674,6 +1739,72 @@ export const ProductsStock: React.FC = () => {
             </button>
           </div>
         </form>
+      </Modal>
+      <Modal
+        open={showImport}
+        title="Import Products"
+        subtitle={importPreview ? `${importPreview.fileName} (${importPreview.format})` : undefined}
+        onClose={() => {
+          if (!importing) {
+            setShowImport(false);
+            setImportPreview(null);
+          }
+        }}
+        maxWidthClass="max-w-5xl"
+      >
+        {importPreview && (
+          <div className="p-5 space-y-4">
+            <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="rounded-lg bg-slate-50 p-3">Rows: <b>{importPreview.totalRows}</b></div>
+              <div className="rounded-lg bg-emerald-50 p-3 text-emerald-800">Valid: <b>{importPreview.validRows}</b></div>
+              <div className="rounded-lg bg-red-50 p-3 text-red-700">Rejected: <b>{importPreview.rejectedRows}</b></div>
+            </div>
+            <div className="max-h-96 overflow-auto border rounded-lg">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-slate-100">
+                  <tr>
+                    <th className="p-2 text-left">Row</th>
+                    <th className="p-2 text-left">Product / SKU</th>
+                    <th className="p-2 text-left">Status</th>
+                    <th className="p-2 text-left">Errors</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {importPreview.rows.map((row) => (
+                    <tr key={row.rowNumber} className="border-t">
+                      <td className="p-2">{row.rowNumber}</td>
+                      <td className="p-2">{row.product ? `${row.product.name} / ${row.product.sku}` : '—'}</td>
+                      <td className={`p-2 ${row.valid ? 'text-emerald-700' : 'text-red-700'}`}>
+                        {row.valid ? 'Valid' : 'Rejected'}
+                      </td>
+                      <td className="p-2 text-red-700">{row.errors.join('; ') || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowImport(false);
+                  setImportPreview(null);
+                }}
+                className="px-4 py-2 rounded-lg border"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={importing || importPreview.validRows === 0}
+                onClick={() => void handleConfirmImport()}
+                className="px-4 py-2 rounded-lg bg-emerald-600 text-white disabled:opacity-50"
+              >
+                {importing ? 'Importing...' : `Import ${importPreview.validRows} Valid Product(s)`}
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

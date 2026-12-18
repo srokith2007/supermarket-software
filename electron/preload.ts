@@ -38,6 +38,8 @@ const api: AppApi = {
     toggleActive: (id, isActive) =>
       ipcRenderer.invoke(IPC.PRODUCTS_TOGGLE_ACTIVE, id, isActive),
     delete: (id) => ipcRenderer.invoke(IPC.PRODUCTS_DELETE, id),
+    importPreview: () => ipcRenderer.invoke(IPC.PRODUCTS_IMPORT_PREVIEW),
+    importCommit: (token) => ipcRenderer.invoke(IPC.PRODUCTS_IMPORT_COMMIT, token),
   },
 
   batches: {
@@ -69,6 +71,7 @@ const api: AppApi = {
         purchaseId,
         invoiceNumber
       ),
+    delete: (purchaseId) => ipcRenderer.invoke(IPC.PURCHASES_DELETE, purchaseId),
   },
 
   supplierReturns: {
@@ -78,6 +81,10 @@ const api: AppApi = {
         ...input,
       }),
     list: (limit) => ipcRenderer.invoke(IPC.PURCHASES_LIST, limit, true),
+    listEligible: (supplierId) =>
+      ipcRenderer.invoke(IPC.PURCHASES_LIST, undefined, false, supplierId),
+    delete: (supplierReturnId) =>
+      ipcRenderer.invoke(IPC.SUPPLIER_RETURNS_DELETE, supplierReturnId),
   },
 
   sales: {
@@ -100,8 +107,6 @@ const api: AppApi = {
   payment: {
     generateUpiQr: (amountPaise, note) =>
       ipcRenderer.invoke(IPC.PAYMENT_UPI_QR, amountPaise, note),
-    verifyUpi: (saleId, status, txnRef) =>
-      ipcRenderer.invoke(IPC.PAYMENT_VERIFY_UPI, saleId, status, txnRef),
   },
 
   dashboard: {

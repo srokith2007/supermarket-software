@@ -50,6 +50,24 @@ const listDraft = (
 });
 
 describe('Products and Inventory UI', () => {
+  it('opens a barcode draft from an unknown POS scan with the barcode prefilled', async () => {
+    const draft = listDraft(55);
+    vi.mocked(mockApi.products.ensureBarcodeDraft).mockResolvedValue({
+      ok: true,
+      data: draft,
+    });
+    vi.mocked(mockApi.products.listBarcodeDrafts).mockResolvedValue({
+      ok: true,
+      data: [draft],
+    });
+    render(<ProductsStock initialBarcode={draft.barcode} />);
+
+    expect(await screen.findByRole('heading', { name: 'Add Product & Opening Batch' }))
+      .toBeInTheDocument();
+    expect(screen.getByLabelText('Barcode')).toHaveValue(draft.barcode);
+    expect(mockApi.products.ensureBarcodeDraft).toHaveBeenCalledWith(draft.barcode);
+  });
+
   it('searches and selects an existing product to create a new batch, not a product', async () => {
     const user = userEvent.setup();
     vi.mocked(mockApi.products.list).mockImplementation((query) =>

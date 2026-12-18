@@ -14,6 +14,7 @@ import {
   requireNonNegativeQty,
   requirePositiveId,
   validateGstRate,
+  validateIsoDate,
   validateReorderLevel,
   validateUnit,
 } from './validation';
@@ -22,6 +23,23 @@ import type {
   ProductBarcodeDraft,
   ProductInput,
 } from '../../src/shared/types';
+import * as XLSX from 'xlsx';
+import crypto from 'crypto';
+import fs from 'fs';
+import { requireOwner } from './auth/authService';
+
+export const MAX_PRODUCT_IMPORT_BYTES = 5 * 1024 * 1024;
+
+export function readProductImportBuffer(filePath: string): Buffer {
+  const fileStat = fs.statSync(filePath);
+  if (!fileStat.isFile()) {
+    throw new AppError('VALIDATION_ERROR', 'The selected import is not a regular file.');
+  }
+  if (fileStat.size > MAX_PRODUCT_IMPORT_BYTES) {
+    throw new AppError('VALIDATION_ERROR', 'Import file exceeds the 5 MB limit.');
+  }
+  return fs.readFileSync(filePath);
+}
 
 function hydrateProduct(
   db: ReturnType<typeof getDb>,
@@ -134,8 +152,8 @@ export function lookupProductsByCode(code: string): Product[] {
       SELECT * FROM products
       WHERE is_active = 1
         AND (
-          barcode = ?
-          OR short_code = ?
+          LOWER(TRIM(COALESCE(barcode, ''))) = LOWER(?)
+          OR LOWER(TRIM(COALESCE(short_code, ''))) = LOWER(?)
           OR LOWER(sku) = LOWER(?)
         )
     `)
@@ -145,7 +163,7 @@ export function lookupProductsByCode(code: string): Product[] {
     return hydrateProducts(db, exactRows);
   }
 
-  return listProducts(clean).filter((p) => p.isActive);
+  return [];
 }
 
 function assertProductIdentifierAvailable(
@@ -788,4 +806,330 @@ export function deleteProduct(
   });
 
   return result();
+}
+
+type ImportJob = {
+  createdAt: number;
+  fileName: string;
+  format: 'CSV' | 'XLSX';
+  rows: ProductImportPreviewRow[];
+};
+
+const importJobs = new Map<string, ImportJob>();
+
+interface ProductImportPreviewRow {
+  rowNumber: number;
+  product: ProductInput | null;
+  errors: string[];
+  valid: boolean;
+}
+
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '"') {
+      if (quoted && text[i + 1] === '"') {
+        cell += '"';
+        i += 1;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (char === ',' && !quoted) {
+      row.push(cell);
+      cell = '';
+    } else if ((char === '\n' || char === '\r') && !quoted) {
+      if (char === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell);
+      if (row.some((value) => value.trim() !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += char;
+    }
+  }
+  if (quoted) throw new AppError('VALIDATION_ERROR', 'Malformed CSV: unterminated quoted field.');
+  row.push(cell);
+  if (row.some((value) => value.trim() !== '')) rows.push(row);
+  return rows;
+}
+
+function normalizeHeader(value: unknown): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function getHeaderAliases(headers: string[]): Record<string, number> {
+  const aliases: Record<string, string[]> = {
+    name: ['name', 'product_name', 'product'],
+    sku: ['sku', 'stock_keeping_unit'],
+    barcode: ['barcode', 'bar_code'],
+    shortCode: ['short_code', 'shortcode', 'key'],
+    category: ['category'],
+    unit: ['unit'],
+    gst: ['gst', 'gst_rate', 'gst_percent', 'gst_rate_percent'],
+    hsn: ['hsn', 'hsn_code'],
+    mrp: ['mrp', 'mrp_paise'],
+    purchaseRate: ['purchase_rate', 'purchase_rate_rupees', 'pur_rate'],
+    sellingPrice: ['selling_price', 'selling_price_rupees', 'sell_price'],
+    reorder: ['reorder_level', 'reorder'],
+    openingStock: ['opening_stock', 'opening_qty', 'opening_quantity'],
+    batchCode: ['batch_code', 'batch', 'internal_batch'],
+    expiryDate: ['expiry_date', 'expiry'],
+    taxInclusive: ['tax_inclusive', 'gst_inclusive'],
+  };
+  const result: Record<string, number> = {};
+  headers.forEach((header, index) => {
+    const normalized = normalizeHeader(header);
+    for (const [field, names] of Object.entries(aliases)) {
+      if (names.includes(normalized) && result[field] === undefined) result[field] = index;
+    }
+  });
+  return result;
+}
+
+function cleanImportText(value: unknown, max = 100): string {
+  const text = String(value ?? '').trim();
+  if (text.length > max) {
+    throw new AppError('VALIDATION_ERROR', `Text cannot exceed ${max} characters.`);
+  }
+  return text;
+}
+
+function parseFiniteNumber(value: unknown, label: string, allowZero = true): number {
+  const text = String(value ?? '').trim();
+  if (!text) return allowZero ? 0 : Number.NaN;
+  if (!/^[-+]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text)) {
+    throw new AppError('VALIDATION_ERROR', `${label} must be a valid number.`);
+  }
+  const number = Number(text);
+  if (!Number.isFinite(number)) throw new AppError('VALIDATION_ERROR', `${label} must be finite.`);
+  return number;
+}
+
+function parseBoolean(value: unknown): boolean {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (!text) return true;
+  if (['1', 'true', 'yes', 'inclusive', 'y'].includes(text)) return true;
+  if (['0', 'false', 'no', 'exclusive', 'n'].includes(text)) return false;
+  throw new AppError('VALIDATION_ERROR', 'Tax treatment must be true/false or inclusive/exclusive.');
+}
+
+export function previewProductImport(
+  buffer: Buffer,
+  fileName: string,
+  format: 'CSV' | 'XLSX'
+) {
+  requireOwner();
+  if (buffer.length > MAX_PRODUCT_IMPORT_BYTES) {
+    throw new AppError('VALIDATION_ERROR', 'Import file exceeds the 5 MB limit.');
+  }
+
+  let matrix: string[][];
+  if (format === 'CSV') {
+    const text = buffer.toString('utf8');
+    if (text.includes('\0')) throw new AppError('VALIDATION_ERROR', 'Malformed CSV file.');
+    matrix = parseCsv(text);
+  } else {
+    if (buffer.length < 4 || buffer.subarray(0, 2).toString('hex') !== '504b') {
+      throw new AppError('VALIDATION_ERROR', 'Unsupported or malformed XLSX file.');
+    }
+    const workbook = XLSX.read(buffer, {
+      type: 'buffer',
+      cellFormula: false,
+      cellDates: false,
+      bookVBA: false,
+    });
+    if (!workbook.SheetNames.length) throw new AppError('VALIDATION_ERROR', 'XLSX workbook has no worksheets.');
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    for (const address of Object.keys(sheet)) {
+      if (address === '!ref' || address === '!margins') continue;
+      const cell = sheet[address] as { f?: string; v?: unknown };
+      if (cell.f) throw new AppError('VALIDATION_ERROR', 'Spreadsheet formulas are not allowed.');
+      const value = String(cell.v ?? '');
+      if (/^[=+\-@]/.test(value.trim())) {
+        throw new AppError('VALIDATION_ERROR', 'Spreadsheet formulas are not allowed.');
+      }
+    }
+    matrix = XLSX.utils.sheet_to_json<string[]>(sheet, {
+      header: 1,
+      raw: false,
+      defval: '',
+      blankrows: false,
+    });
+  }
+
+  if (matrix.length < 2) throw new AppError('VALIDATION_ERROR', 'Import file must contain a header and at least one data row.');
+  if (matrix.length - 1 > 5000) throw new AppError('VALIDATION_ERROR', 'Import file exceeds the 5000-row limit.');
+  const headers = matrix[0].map((value) => String(value ?? '').trim());
+  const aliases = getHeaderAliases(headers);
+  if (aliases.name === undefined || aliases.sku === undefined) {
+    throw new AppError('VALIDATION_ERROR', 'Required columns: name and sku.');
+  }
+
+  const db = getDb();
+  const seenSku = new Set<string>();
+  const seenBarcode = new Set<string>();
+  const seenShortCode = new Set<string>();
+  const previewRows: ProductImportPreviewRow[] = [];
+
+  for (let i = 1; i < matrix.length; i += 1) {
+    const row = matrix[i];
+    const rowNumber = i + 1;
+    const errors: string[] = [];
+    if (row.length > 100) {
+      errors.push('Row has too many cells.');
+    }
+    if (row.some((value) => String(value ?? '').length > 1000)) {
+      errors.push('A cell exceeds 1000 characters.');
+    }
+    for (const value of row) {
+      const text = String(value ?? '');
+      if (/^[=+\-@]/.test(text.trim())) errors.push('Formula-like content is not allowed.');
+    }
+
+    const valueAt = (field: string) => aliases[field] === undefined ? '' : row[aliases[field]];
+    let product: ProductInput | null = null;
+    try {
+      const name = cleanImportText(valueAt('name'), 200);
+      const sku = cleanImportText(valueAt('sku'), 100).toUpperCase();
+      if (!name) throw new AppError('VALIDATION_ERROR', 'Product name is required.');
+      if (!sku) throw new AppError('VALIDATION_ERROR', 'SKU is required.');
+
+      const barcode = cleanImportText(valueAt('barcode'), 100) || null;
+      const shortCode = cleanImportText(valueAt('shortCode'), 100).toUpperCase() || null;
+      const category = cleanImportText(valueAt('category') || 'General', 100);
+      const unit = cleanImportText(valueAt('unit') || 'PCS', 20).toUpperCase();
+      const gst = validateGstRate(parseFiniteNumber(valueAt('gst') || 0, 'GST'));
+      const hsn = cleanImportText(valueAt('hsn') || '1905', 20);
+      const mrp = parseFiniteNumber(valueAt('mrp'), 'MRP');
+      const purchaseRate = parseFiniteNumber(valueAt('purchaseRate'), 'Purchase rate');
+      const sellingPrice = parseFiniteNumber(valueAt('sellingPrice'), 'Selling price');
+      const reorder = validateReorderLevel(parseFiniteNumber(valueAt('reorder') || 10, 'Reorder level'));
+      const openingStock = requireNonNegativeQty(
+        parseFiniteNumber(valueAt('openingStock'), 'Opening stock'),
+        'Opening stock'
+      );
+      const batchCode = cleanImportText(valueAt('batchCode'), 100);
+      const expiryDate = cleanImportText(valueAt('expiryDate'), 20) || null;
+      const taxInclusive = parseBoolean(valueAt('taxInclusive'));
+
+      if (mrp < 0 || purchaseRate < 0 || sellingPrice < 0) {
+        throw new AppError('VALIDATION_ERROR', 'MRP, purchase rate and selling price cannot be negative.');
+      }
+      if (openingStock < 0) throw new AppError('VALIDATION_ERROR', 'Opening stock cannot be negative.');
+      if (expiryDate) validateIsoDate(expiryDate, 'Expiry date');
+
+      const duplicateExisting = (column: 'sku' | 'barcode' | 'short_code', value: string) =>
+        db.prepare(`SELECT id FROM products WHERE LOWER(TRIM(${column})) = LOWER(?) LIMIT 1`)
+          .get(value) as { id: number } | undefined;
+      if (duplicateExisting('sku', sku)) errors.push(`SKU "${sku}" already exists.`);
+      if (barcode && duplicateExisting('barcode', barcode)) errors.push(`Barcode "${barcode}" already exists.`);
+      if (shortCode && duplicateExisting('short_code', shortCode)) errors.push(`Short code "${shortCode}" already exists.`);
+      if (seenSku.has(sku)) errors.push(`Duplicate SKU "${sku}" in this file.`);
+      if (barcode && seenBarcode.has(barcode)) errors.push(`Duplicate barcode "${barcode}" in this file.`);
+      if (shortCode && seenShortCode.has(shortCode)) errors.push(`Duplicate short code "${shortCode}" in this file.`);
+      seenSku.add(sku);
+      if (barcode) seenBarcode.add(barcode);
+      if (shortCode) seenShortCode.add(shortCode);
+
+      product = {
+        sku,
+        barcode,
+        shortCode,
+        name,
+        category,
+        unit,
+        gstRatePercent: gst,
+        taxInclusive,
+        hsnCode: hsn,
+        reorderLevel: reorder,
+        openingBatch: {
+          batchCode,
+          mrpPaise: Math.round(mrp * 100),
+          purchaseRatePaise: Math.round(purchaseRate * 100),
+          sellingPricePaise: Math.round(sellingPrice * 100),
+          openingQty: openingStock,
+          expiryDate,
+        },
+      };
+    } catch (error) {
+      errors.push((error as Error).message);
+    }
+
+    previewRows.push({
+      rowNumber,
+      product: errors.length === 0 ? product : null,
+      errors,
+      valid: errors.length === 0,
+    });
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  importJobs.set(token, {
+    createdAt: Date.now(),
+    fileName,
+    format,
+    rows: previewRows,
+  });
+  for (const [key, job] of importJobs) {
+    if (Date.now() - job.createdAt > 15 * 60 * 1000) importJobs.delete(key);
+  }
+
+  return {
+    token,
+    fileName,
+    format,
+    totalRows: previewRows.length,
+    validRows: previewRows.filter((row) => row.valid).length,
+    rejectedRows: previewRows.filter((row) => !row.valid).length,
+    rows: previewRows,
+  };
+}
+
+export function commitProductImport(token: string): {
+  imported: number;
+  rejected: number;
+  errors: Array<{ rowNumber: number; message: string }>;
+} {
+  requireOwner();
+  if (typeof token !== 'string') throw new AppError('VALIDATION_ERROR', 'Invalid import token.');
+  const job = importJobs.get(token);
+  if (!job) throw new AppError('VALIDATION_ERROR', 'Import preview has expired or is invalid.');
+  if (Date.now() - job.createdAt > 15 * 60 * 1000) {
+    importJobs.delete(token);
+    throw new AppError('VALIDATION_ERROR', 'Import preview has expired.');
+  }
+
+  const db = getDb();
+  let imported = 0;
+  const errors: Array<{ rowNumber: number; message: string }> = [];
+
+  const tx = db.transaction(() => {
+    for (const row of job.rows) {
+      if (!row.valid || !row.product) {
+        errors.push({ rowNumber: row.rowNumber, message: row.errors.join(' ') || 'Rejected row.' });
+        continue;
+      }
+      try {
+        saveProduct(row.product);
+        imported += 1;
+      } catch (error) {
+        throw new AppError(
+          'VALIDATION_ERROR',
+          `Import rolled back at row ${row.rowNumber}: ${(error as Error).message || 'Import failed.'}`
+        );
+      }
+    }
+  });
+  tx();
+  importJobs.delete(token);
+  return { imported, rejected: errors.length, errors };
 }

@@ -1,4 +1,4 @@
-const test = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs'), os = require('os'), path = require('path'), Module = require('module');
 
@@ -12,6 +12,7 @@ Module._load = function (request, ...rest) {
 const out = path.join(__dirname, '..', 'dist-electron');
 const get = (m) => require(path.join(out, 'electron', m));
 const { getDb } = get('db/connection');
+const { closeDb } = get('db/connection');
 const { runMigrations } = get('db/migrations');
 const auth = get('services/auth/authService');
 const { canAccess } = get('services/auth/permissions');
@@ -20,7 +21,18 @@ const pin = get('services/security');
 const settings = get('services/settingsService');
 const products = get('services/productService');
 const purchases = get('services/purchaseService');
+const supplierReturns = get('services/supplierReturnService');
 const sales = get('services/salesService');
+const { guard } = get('services/auth/guard');
+
+after(() => {
+  try {
+    closeDb();
+  } finally {
+    Module._load = load;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 const owner = { email: 'owner@shop.in', name: 'Owner', password: 'owner-pass-1' };
 const staff = { email: 'staff@shop.in', name: 'Staff', password: 'staff-pass-1' };
 let codes;
@@ -88,6 +100,459 @@ test('product identifiers cannot be duplicated', async () => {
   );
 });
 
+test('purchase and supplier-return reversals preserve source records and movements', async () => {
+  const db = getDb();
+  await auth.login(owner.email, owner.password);
+
+  const supplierId = Number(db.prepare(`
+    INSERT INTO suppliers (name, state_code, is_active, created_at)
+    VALUES ('Reversal Test Supplier', '33', 1, 'now')
+  `).run().lastInsertRowid);
+  const createMappedProduct = (sku) => {
+    const product = products.saveProduct({
+      sku,
+      name: sku,
+      category: 'General',
+      unit: 'PCS',
+      gstRatePercent: 0,
+      taxInclusive: false,
+      hsnCode: '1905',
+      reorderLevel: 1,
+    });
+    db.prepare(`
+      INSERT INTO supplier_products (supplier_id, product_id, created_at, updated_at)
+      VALUES (?, ?, 'now', 'now')
+    `).run(supplierId, product.id);
+    return product;
+  };
+  const createPurchase = (product, invoice) => purchases.createPurchase({
+    supplierId,
+    invoiceDate: '2026-12-18',
+    supplierInvoiceNumber: invoice,
+    lines: [{
+      productId: product.id,
+      batchCode: '',
+      mrpPaise: 10000,
+      purchaseRatePaise: 7000,
+      sellingPricePaise: 9000,
+      billedQty: 5,
+      freeQty: 1,
+      gstRatePercent: 0,
+      taxInclusive: false,
+    }],
+  });
+
+  const directProduct = createMappedProduct('REVERSAL-PURCHASE-001');
+  const purchase = createPurchase(directProduct, 'REVERSAL-PURCHASE-INV');
+  const purchaseBatchId = purchase.lines[0].batchId;
+  const originalPurchaseMovementCount = db.prepare(`
+    SELECT COUNT(*) c FROM stock_movements
+    WHERE ref_type = 'PURCHASE' AND ref_id = ?
+  `).get(purchase.id).c;
+  assert.deepEqual(purchases.deletePurchase(purchase.id), { reversed: true });
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM purchases WHERE id = ?').get(purchase.id).c, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM purchase_items WHERE purchase_id = ?').get(purchase.id).c, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM product_batches WHERE id = ?').get(purchaseBatchId).c, 1);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(purchaseBatchId).stock_qty, 0);
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) c FROM stock_movements WHERE ref_type = 'PURCHASE' AND ref_id = ?
+  `).get(purchase.id).c, originalPurchaseMovementCount);
+  assert.equal(db.prepare(`
+    SELECT delta_qty FROM stock_movements
+    WHERE reason = 'PURCHASE_REVERSAL' AND ref_type = 'PURCHASE_REVERSAL' AND ref_id = ?
+  `).get(purchase.id).delta_qty, -6);
+  assert.equal(purchases.getPurchaseById(purchase.id).isReversed, true);
+  assert.throws(() => purchases.deletePurchase(purchase.id), /already been reversed/);
+  assert.equal(supplierReturns.listSupplierReturnableItems(supplierId)
+    .some((item) => item.batchId === purchaseBatchId), false);
+
+  const returnProduct = createMappedProduct('REVERSAL-RETURN-001');
+  const returnPurchase = createPurchase(returnProduct, 'REVERSAL-RETURN-INV');
+  const returnBatchId = returnPurchase.lines[0].batchId;
+  const returned = supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: returnProduct.id,
+      batchId: returnBatchId,
+      returnedQty: 2,
+      purchaseItemId: returnPurchase.lines[0].id,
+    }],
+  });
+  const originalReturnMovementCount = db.prepare(`
+    SELECT COUNT(*) c FROM stock_movements
+    WHERE reason = 'RETURN' AND ref_type = 'SUPPLIER_RETURN' AND ref_id = ?
+  `).get(returned.id).c;
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(returnBatchId).stock_qty, 4);
+  assert.deepEqual(supplierReturns.deleteSupplierReturn(returned.id), { reversed: true });
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM supplier_returns WHERE id = ?').get(returned.id).c, 1);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM supplier_return_items WHERE supplier_return_id = ?').get(returned.id).c, 1);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(returnBatchId).stock_qty, 6);
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) c FROM stock_movements
+    WHERE reason = 'RETURN' AND ref_type = 'SUPPLIER_RETURN' AND ref_id = ?
+  `).get(returned.id).c, originalReturnMovementCount);
+  assert.equal(db.prepare(`
+    SELECT delta_qty FROM stock_movements
+    WHERE reason = 'RETURN_REVERSAL'
+      AND ref_type = 'SUPPLIER_RETURN_REVERSAL' AND ref_id = ?
+  `).get(returned.id).delta_qty, 2);
+  assert.equal(supplierReturns.getSupplierReturnById(returned.id).isReversed, true);
+  assert.throws(() => supplierReturns.deleteSupplierReturn(returned.id), /already been reversed/);
+  assert.equal(supplierReturns.listSupplierReturnableItems(supplierId)
+    .find((item) => item.batchId === returnBatchId).previouslyReturnedQty, 0);
+
+  const duplicateLinePurchase = createPurchase(returnProduct, 'REVERSAL-DUPLICATE-LINE-INV');
+  const duplicateBatchId = duplicateLinePurchase.lines[0].batchId;
+  const duplicateReturnId = Number(db.prepare(`
+    INSERT INTO supplier_returns (return_number, supplier_id, total_paise, created_at)
+    VALUES ('RET-DUPLICATE-BATCH-REV', ?, 14000, 'now')
+  `).run(supplierId).lastInsertRowid);
+  const addLegacyReturnLine = db.prepare(`
+    INSERT INTO supplier_return_items (
+      supplier_return_id, product_id, batch_id, product_name, batch_code,
+      returned_qty, unit_cost_paise, line_total_paise, purchase_item_id
+    ) VALUES (?, ?, ?, ?, ?, ?, 7000, ?, ?)
+  `);
+  addLegacyReturnLine.run(duplicateReturnId, returnProduct.id, duplicateBatchId, returnProduct.name,
+    duplicateLinePurchase.lines[0].batchCode, 0.75, 5250, duplicateLinePurchase.lines[0].id);
+  addLegacyReturnLine.run(duplicateReturnId, returnProduct.id, duplicateBatchId, returnProduct.name,
+    duplicateLinePurchase.lines[0].batchCode, 1.25, 8750, duplicateLinePurchase.lines[0].id);
+  db.prepare('UPDATE product_batches SET stock_qty = stock_qty - 2 WHERE id = ?').run(duplicateBatchId);
+  for (const quantity of [-0.75, -1.25]) {
+    db.prepare(`
+      INSERT INTO stock_movements (product_id, batch_id, delta_qty, reason, ref_type, ref_id, notes, created_at)
+      VALUES (?, ?, ?, 'RETURN', 'SUPPLIER_RETURN', ?, 'legacy multi-line return', 'now')
+    `).run(returnProduct.id, duplicateBatchId, quantity, duplicateReturnId);
+  }
+  assert.deepEqual(supplierReturns.deleteSupplierReturn(duplicateReturnId), { reversed: true });
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(duplicateBatchId).stock_qty, 6);
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) c FROM supplier_return_items WHERE supplier_return_id = ?
+  `).get(duplicateReturnId).c, 2);
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) c FROM stock_movements
+    WHERE reason = 'RETURN' AND ref_type = 'SUPPLIER_RETURN' AND ref_id = ?
+  `).get(duplicateReturnId).c, 2);
+  assert.equal(db.prepare(`
+    SELECT delta_qty FROM stock_movements
+    WHERE reason = 'RETURN_REVERSAL' AND ref_type = 'SUPPLIER_RETURN_REVERSAL' AND ref_id = ?
+  `).get(duplicateReturnId).delta_qty, 2);
+});
+
+test('purchase and supplier-return reversals reject later activity and preserve data on rollback', async () => {
+  const db = getDb();
+  await auth.login(owner.email, owner.password);
+  const supplierId = Number(db.prepare(`
+    INSERT INTO suppliers (name, state_code, is_active, created_at)
+    VALUES ('Reversal Safety Supplier', '33', 1, 'now')
+  `).run().lastInsertRowid);
+
+  const product = products.saveProduct({
+    sku: 'REVERSAL-SAFETY-001',
+    name: 'Reversal Safety',
+    category: 'General',
+    unit: 'PCS',
+    gstRatePercent: 0,
+    taxInclusive: false,
+    hsnCode: '1905',
+    reorderLevel: 1,
+  });
+  db.prepare(`
+    INSERT INTO supplier_products (supplier_id, product_id, created_at, updated_at)
+    VALUES (?, ?, 'now', 'now')
+  `).run(supplierId, product.id);
+  const createPurchase = (invoice) => purchases.createPurchase({
+    supplierId,
+    invoiceDate: '2026-12-18',
+    supplierInvoiceNumber: invoice,
+    lines: [{
+      productId: product.id,
+      batchCode: '',
+      mrpPaise: 10000,
+      purchaseRatePaise: 7000,
+      sellingPricePaise: 9000,
+      billedQty: 5,
+      freeQty: 0,
+      gstRatePercent: 0,
+      taxInclusive: false,
+    }],
+  });
+
+  const laterPurchase = createPurchase('REVERSAL-LATER-INV');
+  const laterBatch = laterPurchase.lines[0].batchId;
+  db.prepare(`
+    UPDATE product_batches SET stock_qty = stock_qty - 1 WHERE id = ?
+  `).run(laterBatch);
+  db.prepare(`
+    INSERT INTO stock_movements (product_id, batch_id, delta_qty, reason, ref_type, ref_id, notes, created_at)
+    VALUES (?, ?, -1, 'DAMAGE', 'TEST', NULL, 'test subsequent operation', 'now')
+  `).run(product.id, laterBatch);
+  const beforeUnsafe = db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(laterBatch).stock_qty;
+  assert.throws(() => purchases.deletePurchase(laterPurchase.id), /stock changes|subsequent stock history/);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(laterBatch).stock_qty, beforeUnsafe);
+  assert.equal(purchases.getPurchaseById(laterPurchase.id).isReversed, false);
+
+  const missingMovementPurchase = createPurchase('REVERSAL-MISSING-INV');
+  const missingBatch = missingMovementPurchase.lines[0].batchId;
+  db.prepare(`
+    DELETE FROM stock_movements
+    WHERE reason = 'PURCHASE' AND ref_type = 'PURCHASE' AND ref_id = ?
+  `).run(missingMovementPurchase.id);
+  assert.throws(() => purchases.deletePurchase(missingMovementPurchase.id), /missing or inconsistent/i);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(missingBatch).stock_qty, 5);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM purchases WHERE id = ?').get(missingMovementPurchase.id).c, 1);
+
+  const rollbackPurchase = createPurchase('REVERSAL-ROLLBACK-INV');
+  const rollbackBatch = rollbackPurchase.lines[0].batchId;
+  db.exec(`
+    CREATE TRIGGER reject_purchase_reversal
+    BEFORE INSERT ON stock_movements
+    WHEN NEW.reason = 'PURCHASE_REVERSAL'
+    BEGIN SELECT RAISE(ABORT, 'forced reversal failure'); END
+  `);
+  try {
+    assert.throws(() => purchases.deletePurchase(rollbackPurchase.id), /forced reversal failure/);
+  } finally {
+    db.exec('DROP TRIGGER reject_purchase_reversal');
+  }
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(rollbackBatch).stock_qty, 5);
+  assert.equal(purchases.getPurchaseById(rollbackPurchase.id).isReversed, false);
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) c FROM stock_movements WHERE reason = 'PURCHASE' AND ref_id = ?
+  `).get(rollbackPurchase.id).c, 1);
+
+  const returnPurchase = createPurchase('REVERSAL-RETURN-SAFETY-INV');
+  const returnBatchId = returnPurchase.lines[0].batchId;
+  const returnRecord = supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: product.id,
+      batchId: returnBatchId,
+      returnedQty: 1,
+      purchaseItemId: returnPurchase.lines[0].id,
+    }],
+  });
+  db.prepare('UPDATE product_batches SET stock_qty = stock_qty - 0.5 WHERE id = ?').run(returnBatchId);
+  db.prepare(`
+    INSERT INTO stock_movements (product_id, batch_id, delta_qty, reason, ref_type, ref_id, notes, created_at)
+    VALUES (?, ?, -0.5, 'DAMAGE', 'TEST', NULL, 'test later movement', 'now')
+  `).run(product.id, returnBatchId);
+  const returnStockBefore = db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(returnBatchId).stock_qty;
+  assert.throws(() => supplierReturns.deleteSupplierReturn(returnRecord.id), /subsequent stock activity/);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(returnBatchId).stock_qty, returnStockBefore);
+  assert.equal(supplierReturns.getSupplierReturnById(returnRecord.id).isReversed, false);
+
+  const missingReturnPurchase = createPurchase('REVERSAL-RETURN-MISSING-INV');
+  const missingReturn = supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: product.id,
+      batchId: missingReturnPurchase.lines[0].batchId,
+      returnedQty: 1,
+      purchaseItemId: missingReturnPurchase.lines[0].id,
+    }],
+  });
+  const missingReturnBatch = missingReturnPurchase.lines[0].batchId;
+  db.prepare(`
+    DELETE FROM stock_movements
+    WHERE reason = 'RETURN' AND ref_type = 'SUPPLIER_RETURN' AND ref_id = ?
+  `).run(missingReturn.id);
+  const missingReturnStock = db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?')
+    .get(missingReturnBatch).stock_qty;
+  assert.throws(() => supplierReturns.deleteSupplierReturn(missingReturn.id), /missing or inconsistent/);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(missingReturnBatch).stock_qty, missingReturnStock);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM supplier_returns WHERE id = ?').get(missingReturn.id).c, 1);
+
+  const rollbackReturnPurchase = createPurchase('REVERSAL-RETURN-ROLLBACK-INV');
+  const rollbackReturn = supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: product.id,
+      batchId: rollbackReturnPurchase.lines[0].batchId,
+      returnedQty: 1,
+      purchaseItemId: rollbackReturnPurchase.lines[0].id,
+    }],
+  });
+  const rollbackReturnBatch = rollbackReturnPurchase.lines[0].batchId;
+  const rollbackReturnStock = db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?')
+    .get(rollbackReturnBatch).stock_qty;
+  db.exec(`
+    CREATE TRIGGER reject_return_reversal
+    BEFORE INSERT ON stock_movements
+    WHEN NEW.reason = 'RETURN_REVERSAL'
+    BEGIN SELECT RAISE(ABORT, 'forced return reversal failure'); END
+  `);
+  try {
+    assert.throws(() => supplierReturns.deleteSupplierReturn(rollbackReturn.id), /forced return reversal failure/);
+  } finally {
+    db.exec('DROP TRIGGER reject_return_reversal');
+  }
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?').get(rollbackReturnBatch).stock_qty, rollbackReturnStock);
+  assert.equal(supplierReturns.getSupplierReturnById(rollbackReturn.id).isReversed, false);
+  assert.equal(db.prepare(`
+    SELECT COUNT(*) c FROM stock_movements
+    WHERE reason = 'RETURN' AND ref_type = 'SUPPLIER_RETURN' AND ref_id = ?
+  `).get(rollbackReturn.id).c, 1);
+});
+
+test('supplier returns stay linked to exact purchase items when purchases share a batch', async () => {
+  const db = getDb();
+  await auth.login(owner.email, owner.password);
+  const supplierId = Number(db.prepare(`
+    INSERT INTO suppliers (name, state_code, is_active, created_at)
+    VALUES ('Shared Batch Source Supplier', '33', 1, 'now')
+  `).run().lastInsertRowid);
+  const product = products.saveProduct({
+    sku: 'SHARED-BATCH-SOURCE-001',
+    name: 'Shared Batch Source',
+    category: 'General',
+    unit: 'PCS',
+    gstRatePercent: 0,
+    taxInclusive: false,
+    hsnCode: '1905',
+    reorderLevel: 1,
+  });
+  db.prepare(`
+    INSERT INTO supplier_products (supplier_id, product_id, created_at, updated_at)
+    VALUES (?, ?, 'now', 'now')
+  `).run(supplierId, product.id);
+  const makePurchase = (invoice, quantity, rate) => purchases.createPurchase({
+    supplierId,
+    invoiceDate: '2026-12-18',
+    supplierInvoiceNumber: invoice,
+    lines: [{
+      productId: product.id,
+      batchCode: '',
+      mrpPaise: 10000,
+      purchaseRatePaise: rate,
+      sellingPricePaise: 9000,
+      billedQty: quantity,
+      freeQty: 0,
+      gstRatePercent: 0,
+      taxInclusive: false,
+    }],
+  });
+  const firstPurchase = makePurchase('SHARED-BATCH-INV-1', 5, 6000);
+  const secondPurchase = makePurchase('SHARED-BATCH-INV-2', 4, 8000);
+  const firstItem = firstPurchase.lines[0];
+  const secondItem = secondPurchase.lines[0];
+  const firstBatchId = firstItem.batchId;
+  const secondBatchId = secondItem.batchId;
+  const batchCode = db.prepare('SELECT batch_code FROM product_batches WHERE id = ?')
+    .get(firstBatchId).batch_code;
+
+  db.prepare(`
+    UPDATE purchase_items SET batch_id = ?, batch_code = ? WHERE id = ?
+  `).run(firstBatchId, batchCode, secondItem.id);
+  db.prepare(`
+    UPDATE stock_movements SET batch_id = ?
+    WHERE reason = 'PURCHASE' AND ref_type = 'PURCHASE' AND ref_id = ?
+  `).run(firstBatchId, secondPurchase.id);
+  db.prepare(`
+    UPDATE product_batches SET stock_qty = stock_qty + 4 WHERE id = ?
+  `).run(firstBatchId);
+  db.prepare('UPDATE product_batches SET stock_qty = 0 WHERE id = ?').run(secondBatchId);
+
+  const eligible = supplierReturns.listSupplierReturnableItems(supplierId)
+    .filter((item) => item.batchId === firstBatchId);
+  assert.equal(eligible.length, 2);
+  assert.deepEqual(eligible.map((item) => ({
+    purchaseItemId: item.purchaseItemId,
+    purchaseNumbers: item.purchaseNumbers,
+    purchasedQty: item.purchasedQty,
+    remainingQty: item.remainingQty,
+  })), [
+    {
+      purchaseItemId: firstItem.id,
+      purchaseNumbers: firstPurchase.purchaseNumber,
+      purchasedQty: 5,
+      remainingQty: 5,
+    },
+    {
+      purchaseItemId: secondItem.id,
+      purchaseNumbers: secondPurchase.purchaseNumber,
+      purchasedQty: 4,
+      remainingQty: 4,
+    },
+  ]);
+  assert.throws(() => supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{ productId: product.id, batchId: firstBatchId, returnedQty: 1 }],
+  }), /multiple source purchases; select the original purchase item/);
+
+  const firstReturn = supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: product.id,
+      batchId: firstBatchId,
+      returnedQty: 3,
+      purchaseItemId: firstItem.id,
+    }],
+  });
+  assert.equal(firstReturn.lines[0].purchaseItemId, firstItem.id);
+  assert.equal(firstReturn.lines[0].unitCostPaise, 6000);
+  const afterFirstReturn = supplierReturns.listSupplierReturnableItems(supplierId)
+    .filter((item) => item.batchId === firstBatchId);
+  assert.equal(afterFirstReturn.find((item) => item.purchaseItemId === firstItem.id).remainingQty, 2);
+  assert.equal(afterFirstReturn.find((item) => item.purchaseItemId === secondItem.id).remainingQty, 4);
+
+  const secondReturn = supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: product.id,
+      batchId: firstBatchId,
+      returnedQty: 3,
+      purchaseItemId: secondItem.id,
+    }],
+  });
+  assert.equal(secondReturn.lines[0].purchaseItemId, secondItem.id);
+  assert.equal(secondReturn.lines[0].unitCostPaise, 8000);
+  assert.throws(() => supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: product.id,
+      batchId: firstBatchId,
+      returnedQty: 3,
+      purchaseItemId: firstItem.id,
+    }],
+  }), /exceeds the unreturned quantity of 2/);
+  assert.equal(db.prepare('SELECT stock_qty FROM product_batches WHERE id = ?')
+    .get(firstBatchId).stock_qty, 3);
+  assert.throws(() => purchases.deletePurchase(firstPurchase.id), /linked to a supplier return/);
+  assert.throws(() => purchases.deletePurchase(secondPurchase.id), /linked to a supplier return/);
+
+  const legacyReturnId = Number(db.prepare(`
+    INSERT INTO supplier_returns (return_number, supplier_id, total_paise, created_at)
+    VALUES ('RET-SHARED-BATCH-LEGACY', ?, 6000, 'now')
+  `).run(supplierId).lastInsertRowid);
+  db.prepare(`
+    INSERT INTO supplier_return_items (
+      supplier_return_id, product_id, batch_id, product_name, batch_code,
+      returned_qty, unit_cost_paise, line_total_paise
+    ) VALUES (?, ?, ?, ?, ?, 1, 6000, 6000)
+  `).run(legacyReturnId, product.id, firstBatchId, product.name, batchCode);
+  db.prepare('UPDATE product_batches SET stock_qty = stock_qty - 1 WHERE id = ?')
+    .run(firstBatchId);
+  db.prepare(`
+    INSERT INTO stock_movements (
+      product_id, batch_id, delta_qty, reason, ref_type, ref_id, notes, created_at
+    ) VALUES (?, ?, -1, 'RETURN', 'SUPPLIER_RETURN', ?, 'unlinked legacy return', 'now')
+  `).run(product.id, firstBatchId, legacyReturnId);
+  const afterLegacyReturn = supplierReturns.listSupplierReturnableItems(supplierId)
+    .filter((item) => item.batchId === firstBatchId);
+  assert.equal(afterLegacyReturn.find((item) => item.purchaseItemId === firstItem.id).remainingQty, 1);
+  assert.equal(afterLegacyReturn.find((item) => item.purchaseItemId === secondItem.id).remainingQty, 0);
+  assert.throws(() => supplierReturns.createSupplierReturn({
+    supplierId,
+    lines: [{
+      productId: product.id,
+      batchId: firstBatchId,
+      returnedQty: 0.5,
+      purchaseItemId: secondItem.id,
+    }],
+  }), /exceeds the unreturned quantity of 0/);
+});
+
 test('employees cannot manage accounts or reach owner channels', async () => {
   await auth.login(owner.email, owner.password);
   await auth.createEmployee(staff);
@@ -96,10 +561,17 @@ test('employees cannot manage accounts or reach owner channels', async () => {
   for (const c of ['SALES_CREATE', 'PRINT_RECEIPT_80MM', 'HELD_BILLS_RESUME']) {
     assert.ok(canAccess(IPC[c], 'EMPLOYEE'), c);
   }
-  for (const c of ['BACKUP_RESTORE', 'SALES_LIST', 'SETTINGS_UPDATE', 'PRODUCTS_SAVE']) {
+  for (const c of [
+    'BACKUP_RESTORE', 'SALES_LIST', 'SETTINGS_UPDATE', 'PRODUCTS_SAVE',
+    'PURCHASES_DELETE', 'SUPPLIER_RETURNS_DELETE',
+  ]) {
     assert.ok(!canAccess(IPC[c], 'EMPLOYEE'), c);
   }
   assert.ok(!canAccess(IPC.SALES_CREATE, null));
+  assert.throws(() => purchases.deletePurchase(1), /Owner access/);
+  assert.throws(() => supplierReturns.deleteSupplierReturn(1), /Owner access/);
+  assert.equal((await guard(IPC.PURCHASES_DELETE, () => assert.fail('purchase reversal ran'))).error.code, 'FORBIDDEN');
+  assert.equal((await guard(IPC.SUPPLIER_RETURNS_DELETE, () => assert.fail('return reversal ran'))).error.code, 'FORBIDDEN');
 });
 
 test('deactivation ends the session', async () => {
@@ -109,10 +581,61 @@ test('deactivation ends the session', async () => {
   await assert.rejects(auth.login(staff.email, staff.password));
 });
 
+test('employee deletion archives the account while preserving its historical audit attribution', async () => {
+  await auth.login(owner.email, owner.password);
+  const employee = { ...staff, email: 'historical-staff@shop.in' };
+  const created = await auth.createEmployee(employee);
+  await auth.login(employee.email, employee.password);
+  const priorHistoryCount = getDb().prepare(
+    'SELECT COUNT(*) c FROM audit_logs WHERE user_id = ?'
+  ).get(created.id).c;
+  assert.ok(priorHistoryCount > 0);
+
+  await auth.login(owner.email, owner.password);
+  await auth.updateEmployee(created.id, { deleted: true });
+
+  const archived = getDb().prepare(
+    'SELECT id, is_active FROM users WHERE id = ?'
+  ).get(created.id);
+  assert.deepEqual(archived, { id: created.id, is_active: 0 });
+  assert.ok(getDb().prepare(
+    'SELECT 1 FROM audit_logs WHERE user_id = ? AND action = ?'
+  ).get(created.id, 'LOGIN'));
+  assert.ok(getDb().prepare(
+    'SELECT 1 FROM audit_logs WHERE entity = ? AND entity_id = ? AND action = ?'
+  ).get('USER', String(created.id), 'USER_DELETED'));
+  assert.ok(!auth.listEmployees().some((item) => item.id === created.id));
+  await assert.rejects(auth.login(employee.email, employee.password));
+  assert.equal(getDb().prepare('SELECT COUNT(*) c FROM users WHERE id = ?').get(created.id).c, 1);
+});
+
 test('recovery code works once', async () => {
   await auth.resetWithRecoveryCode(owner.email, codes[0], 'new-owner-pass');
   await assert.rejects(auth.resetWithRecoveryCode(owner.email, codes[0], 'another-pass'));
   assert.ok(await auth.login(owner.email, 'new-owner-pass'));
+});
+
+test('password validation accepts 8 to 128 characters and rejects outside bounds', async () => {
+  await auth.login(owner.email, 'new-owner-pass');
+  await assert.rejects(
+    auth.createEmployee({
+      email: 'short-password@shop.in',
+      name: 'Short Password',
+      password: '1234567',
+    }),
+    /8 to 128/
+  );
+  await auth.login(owner.email, 'new-owner-pass');
+  const created = await auth.createEmployee({
+    email: 'valid-password@shop.in',
+    name: 'Valid Password',
+    password: '12345678',
+  });
+  assert.ok(created.id > 0);
+  await assert.rejects(
+    auth.updateEmployee(created.id, { password: 'x'.repeat(129) }),
+    /8 to 128/
+  );
 });
 
 test('five wrong passwords lock the account', async () => {
@@ -251,6 +774,12 @@ test('purchase creates brand-new batch and uses billed quantity for cost', () =>
 });
 
 test('quantities reject more than three decimal places', () => {
+  settings.updateStoreSettings({
+    storeName: 'Isolated Test Store',
+    addressLine1: '1 Test Street',
+    cityStatePin: 'Chennai, Tamil Nadu 600001',
+    stateCode: '33',
+  });
   assert.throws(
     () => sales.previewSale({
       items: [{ productId: 1, batchId: 1, qty: 1.1234 }],
@@ -260,6 +789,12 @@ test('quantities reject more than three decimal places', () => {
 });
 
 test('FIFO allocation excludes expired and cancelled sale restores exact batch', () => {
+  settings.updateStoreSettings({
+    storeName: 'Isolated Test Store',
+    addressLine1: '1 Test Street',
+    cityStatePin: 'Chennai, Tamil Nadu 600001',
+    stateCode: '33',
+  });
   const db = getDb();
   const product = products.saveProduct({
     sku: 'FIFO-TEST',

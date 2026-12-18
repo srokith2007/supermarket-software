@@ -28,6 +28,8 @@ export const mockApi = {
     saveBarcodeDraftDetails: vi.fn(() => ok({})),
     toggleActive: vi.fn(() => ok({ updated: true })),
     delete: vi.fn(() => ok({ deleted: true, archived: false })),
+    importPreview: vi.fn(() => ok({ token: 'test', fileName: 'products.csv', format: 'CSV', totalRows: 0, validRows: 0, rejectedRows: 0, rows: [] })),
+    importCommit: vi.fn(() => ok({ imported: 0, rejected: 0, errors: [] })),
   },
   batches: { save: vi.fn(() => ok({ batchCode: 'B-01' })) },
   stock: { adjust: vi.fn(() => ok({})) },
@@ -43,10 +45,13 @@ export const mockApi = {
     getById: vi.fn(() => ok({})),
     create: vi.fn(() => ok({ purchaseNumber: 'PUR-000001', totalPaise: 0 })),
     updateSupplierInvoiceNumber: vi.fn(() => ok({})),
+    delete: vi.fn(() => ok({ reversed: true })),
   },
   supplierReturns: {
     list: vi.fn(() => ok([])),
     create: vi.fn(() => ok({ returnNumber: 'RET-000001' })),
+    listEligible: vi.fn(() => ok([])),
+    delete: vi.fn(() => ok({ reversed: true })),
   },
   sales: {
     preview: vi.fn(() => ok({ lines: [], grandTotalPaise: 0 })),
@@ -62,7 +67,7 @@ export const mockApi = {
     resume: vi.fn(() => ok({})),
     delete: vi.fn(() => ok({})),
   },
-  payment: { generateUpiQr: vi.fn(), verifyUpi: vi.fn(() => ok({})) },
+  payment: { generateUpiQr: vi.fn() },
   dashboard: { summary: vi.fn(() => ok({})) },
   backup: {
     create: vi.fn(() => ok({})),
